@@ -288,3 +288,44 @@ test('isValidEdge and findNewTriangles enforce star clearance, mist zone, inters
   assert.equal(Engine.isValidEdge(st, 2, 1), false);
 });
 
+test('reroll preserves banked +1 step carried into the current turn and resets turnBanked on turn advance', () => {
+  const st = Engine.createMatchState({ seed: 8080, mode: 'pass', playerCount: 2, presetKey: 'pulsar' });
+  assert.equal(st.turnBanked, 0);
+
+  // Seat 1 rolls and banks 1 step
+  assert.equal(Engine.applyAction(st, { seat: 1, type: 'roll' }).ok, true);
+  st.stepsLeft = 1;
+  assert.equal(Engine.applyAction(st, { seat: 1, type: 'bank' }).ok, true);
+  assert.equal(st.banked[1], 1);
+  assert.equal(st.turn, 2);
+  assert.equal(st.turnBanked, 0);
+
+  // Seat 2 rolls and banks 1 step -> back to Seat 1
+  assert.equal(Engine.applyAction(st, { seat: 2, type: 'roll' }).ok, true);
+  st.stepsLeft = 1;
+  assert.equal(Engine.applyAction(st, { seat: 2, type: 'bank' }).ok, true);
+  assert.equal(st.turn, 1);
+
+  // Seat 1 rolls on new turn (14-star board has >40 valid moves, so no endgame cap)
+  const rollRes = Engine.applyAction(st, { seat: 1, type: 'roll' });
+  assert.equal(rollRes.ok, true);
+  assert.equal(st.banked[1], 0);
+  assert.equal(st.turnBanked, 1);
+  assert.equal(st.stepsLeft, st.rolledValue + 1);
+  assert.equal(rollRes.events[0].bankedAdded, 1);
+
+  // Seat 1 rerolls before drawing any edge -> carried-over +1 step must be preserved
+  const rerollRes = Engine.applyAction(st, { seat: 1, type: 'reroll' });
+  assert.equal(rerollRes.ok, true);
+  assert.equal(st.turnBanked, 1);
+  assert.equal(st.stepsLeft, st.rolledValue + 1);
+  assert.equal(rerollRes.events[0].bankedAdded, 1);
+  assert.equal(rerollRes.events[0].stepsLeft, st.rolledValue + 1);
+
+  // Exhaust Seat 1's steps so turn advances to Seat 2 -> turnBanked resets to 0
+  st.stepsLeft = 1;
+  const [a, b] = Engine.getAllValidMoves(st)[0];
+  assert.equal(Engine.applyAction(st, { seat: 1, type: 'edge', a, b }).ok, true);
+  assert.equal(st.turn, 2);
+  assert.equal(st.turnBanked, 0);
+});

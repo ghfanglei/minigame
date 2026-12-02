@@ -689,6 +689,7 @@
       turn: 1,
       phase: 'roll',
       rolledValue: 0,
+      turnBanked: 0,
       stepsLeft: 0,
       drewThisTurn: false,
       scores,
@@ -785,12 +786,14 @@
     if (state.finalized) {
       state.phase = 'ended';
       state.stepsLeft = 0;
+      state.turnBanked = 0;
       return state;
     }
 
     state.finalized = true;
     state.phase = 'ended';
     state.stepsLeft = 0;
+    state.turnBanked = 0;
 
     const nebulaSizes = {};
     let maxSize = 0;
@@ -867,6 +870,7 @@
     state.phase = 'roll';
     state.stepsLeft = 0;
     state.rolledValue = 0;
+    state.turnBanked = 0;
     state.drewThisTurn = false;
   }
 
@@ -898,6 +902,7 @@
       const raw = nextFairDie(state, seat);
       const banked = (state.banked && state.banked[seat]) || 0;
       state.banked[seat] = 0;
+      state.turnBanked = banked;
       state.rolledValue = raw;
       state.stepsLeft = Math.min(raw + banked, avail);
       state.drewThisTurn = false;
@@ -934,8 +939,9 @@
 
       state.rerolls[seat]--;
       const raw = nextFairDie(state, seat);
+      const banked = state.turnBanked || 0;
       state.rolledValue = raw;
-      state.stepsLeft = Math.min(raw, avail);
+      state.stepsLeft = Math.min(raw + banked, avail);
       state.drewThisTurn = false;
       state.phase = 'draw';
 
@@ -943,6 +949,7 @@
         type: 'rerolled',
         seat,
         rolledValue: raw,
+        bankedAdded: banked,
         stepsLeft: state.stepsLeft,
         rerollsLeft: state.rerolls[seat]
       });
