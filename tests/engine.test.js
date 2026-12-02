@@ -54,7 +54,7 @@ test('exports canonical constants, 4-color mineral palette, STAGES, MULTI_PRESET
     name: '苍苔',
     fullLabel: '苍苔 P4',
     dawnHex: '#6d8a4e',
-    dawnRgb: '107, 138, 78',
+    dawnRgb: '109, 138, 78',
     nightHex: '#95b572',
     nightRgb: '149, 181, 114'
   });
