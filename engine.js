@@ -721,23 +721,7 @@
   }
 
   function nextFairDie(state, seat) {
-    if (!state.diceBags) state.diceBags = {};
-    if (!Array.isArray(state.diceBags[seat]) || state.diceBags[seat].length === 0) {
-      const bag = [1, 2, 3, 4, 5, 6];
-      for (let i = bag.length - 1; i > 0; i--) {
-        const j = Math.floor(nextSeatDieRandom(state, seat) * (i + 1));
-        [bag[i], bag[j]] = [bag[j], bag[i]];
-      }
-      if (state.mode === 'stage' && state.stageIdx === 0 && seat === 1 && state.edges.length === 0) {
-        const goodIdx = bag.findIndex(v => v === 3 || v === 4);
-        if (goodIdx > -1) {
-          const val = bag.splice(goodIdx, 1)[0];
-          bag.push(val);
-        }
-      }
-      state.diceBags[seat] = bag;
-    }
-    return state.diceBags[seat].pop();
+    return Math.floor(nextSeatDieRandom(state, seat) * 6) + 1;
   }
 
   // --- Connected Nebula & Standings ---
