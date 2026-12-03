@@ -1003,8 +1003,23 @@
       const banked = (state.banked && state.banked[seat]) || 0;
       state.banked[seat] = 0;
       state.turnBanked = banked;
+      const totalSteps = raw + banked;
+      if (totalSteps > avail) {
+        events.push({
+          type: 'rolled',
+          seat,
+          rolledValue: raw,
+          bankedAdded: banked,
+          stepsLeft: 0,
+          skipped: true
+        });
+        advanceTurn(state);
+        events.push({ type: 'turn_changed', seat: state.turn });
+        return { ok: true, events };
+      }
+
       state.rolledValue = raw;
-      state.stepsLeft = Math.min(raw + banked, avail);
+      state.stepsLeft = totalSteps;
       state.drewThisTurn = false;
       state.phase = 'draw';
 
@@ -1040,8 +1055,24 @@
       state.rerolls[seat]--;
       const raw = nextFairDie(state, seat);
       const banked = state.turnBanked || 0;
+      const totalSteps = raw + banked;
+      if (totalSteps > avail) {
+        events.push({
+          type: 'rerolled',
+          seat,
+          rolledValue: raw,
+          bankedAdded: banked,
+          stepsLeft: 0,
+          rerollsLeft: state.rerolls[seat],
+          skipped: true
+        });
+        advanceTurn(state);
+        events.push({ type: 'turn_changed', seat: state.turn });
+        return { ok: true, events };
+      }
+
       state.rolledValue = raw;
-      state.stepsLeft = Math.min(raw + banked, avail);
+      state.stepsLeft = totalSteps;
       state.drewThisTurn = false;
       state.phase = 'draw';
 
