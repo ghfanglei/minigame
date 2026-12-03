@@ -154,6 +154,75 @@
         title: '最大连片奖励 +3 分',
         desc: '终局结算时，全场「边与边相连成最大一片」的同色三角形版图，将额外获得 +3 分。记得截断对手的连片。'
       }
+    },
+    {
+      id: 5,
+      stepLabel: '第六章',
+      name: '噬星',
+      subtitle: '15 颗星 · 紫黑漩涡吸取领先者分数',
+      starCount: 15,
+      goldenCount: 1,
+      pulsarCount: 1,
+      voidCount: 2,
+      twinCount: 0,
+      burstCount: 0,
+      darkCount: 0,
+      allowReroll: true,
+      allowBank: true,
+      nebulaBonus: 0,
+      aiLevel: 0.9,
+      preset: null,
+      intro: {
+        badge: '第六章 · 奇星觉醒',
+        title: '噬星 · 紫黑漩涡',
+        desc: '围出包含「紫黑漩涡星」的三角形，可吸走领先对手 1 分化为己用（对手为 0 分时改为额外 +1 分），逆风翻盘利器。'
+      }
+    },
+    {
+      id: 6,
+      stepLabel: '第七章',
+      name: '双子',
+      subtitle: '16 颗星 · 共鸣双菱形隔空白送连线',
+      starCount: 16,
+      goldenCount: 1,
+      pulsarCount: 1,
+      voidCount: 0,
+      twinCount: 2,
+      burstCount: 0,
+      darkCount: 0,
+      allowReroll: true,
+      allowBank: true,
+      nebulaBonus: 0,
+      aiLevel: 0.95,
+      preset: null,
+      intro: {
+        badge: '第七章 · 隔空共鸣',
+        title: '双子星 · 联动成线',
+        desc: '首次借任意一颗「双菱形双子星」围出三角形，另一颗双子星会自动免费连出一条最短合法邻边，一回合双线开花。'
+      }
+    },
+    {
+      id: 7,
+      stepLabel: '第八章',
+      name: '破局',
+      subtitle: '16 颗星 · 八芒星爆震断孤立边 + 全机制',
+      starCount: 16,
+      goldenCount: 1,
+      pulsarCount: 1,
+      voidCount: 1,
+      twinCount: 0,
+      burstCount: 2,
+      darkCount: 1,
+      allowReroll: true,
+      allowBank: true,
+      nebulaBonus: 3,
+      aiLevel: 1.0,
+      preset: null,
+      intro: {
+        badge: '第八章 · 终极博弈',
+        title: '破局星 · 星爆拆桥',
+        desc: '回合最后 1 步连到「八芒星」且未成三角时，触发星爆随机震断场上 1 条未闭合的孤立边，专治被迫替对手搭桥。'
+      }
     }
   ];
 
@@ -239,6 +308,21 @@
       allowReroll: true,
       allowBank: true,
       nebulaBonus: 3
+    },
+    miracle: {
+      key: 'miracle',
+      name: '奇星',
+      label: '万象奇星',
+      subtitle: '金星 + 脉冲 + 噬星 + 双子 + 破局全奇星混战',
+      useGolden: true,
+      usePulsar: true,
+      voidCount: 1,
+      twinCount: 2,
+      burstCount: 1,
+      darkCount: 0,
+      allowReroll: true,
+      allowBank: true,
+      nebulaBonus: 0
     }
   };
 
@@ -469,6 +553,9 @@
         minD: scale.minD,
         goldenCount: preset.useGolden ? scale.goldenCount : 0,
         pulsarCount: preset.usePulsar ? scale.pulsarCount : 0,
+        voidCount: preset.voidCount || 0,
+        twinCount: preset.twinCount || 0,
+        burstCount: preset.burstCount || 0,
         darkCount: preset.darkCount,
         allowReroll: preset.allowReroll,
         allowBank: preset.allowBank,
@@ -497,6 +584,9 @@
       minD: null,
       goldenCount: stg.goldenCount,
       pulsarCount: stg.pulsarCount,
+      voidCount: stg.voidCount || 0,
+      twinCount: stg.twinCount || 0,
+      burstCount: stg.burstCount || 0,
       darkCount: stg.darkCount,
       allowReroll: stg.allowReroll,
       allowBank: stg.allowBank,
@@ -626,6 +716,32 @@
       if (!s.golden) {
         s.pulsar = true;
         pAssigned++;
+      }
+    }
+
+    const isFree = s => !s.golden && !s.pulsar && !s.void && !s.twin && !s.burst;
+    let vAssigned = 0;
+    for (const s of byCenter) {
+      if (vAssigned >= (config.voidCount || 0)) break;
+      if (isFree(s)) {
+        s.void = true;
+        vAssigned++;
+      }
+    }
+    let tAssigned = 0;
+    for (const s of byCenter.slice().reverse()) {
+      if (tAssigned >= (config.twinCount || 0)) break;
+      if (isFree(s)) {
+        s.twin = true;
+        tAssigned++;
+      }
+    }
+    let bAssigned = 0;
+    for (const s of byCenter) {
+      if (bAssigned >= (config.burstCount || 0)) break;
+      if (isFree(s)) {
+        s.burst = true;
+        bAssigned++;
       }
     }
 
@@ -1010,6 +1126,81 @@
         state.scores[seat] = (state.scores[seat] || 0) + gainedPoints;
         if (bonusSteps > 0) {
           state.stepsLeft += bonusSteps;
+        }
+
+        // 1. Void star: steal 1 point from highest-scoring opponent (or +1 if all opponents have 0)
+        const hasVoid = claimedTriangles.some(t => [t.a, t.b, t.c].some(id => state.stars[id] && state.stars[id].void));
+        if (hasVoid) {
+          let targetSeat = null;
+          let maxOpp = 0;
+          for (let s = 1; s <= state.playerCount; s++) {
+            if (s === seat) continue;
+            const sc = state.scores[s] || 0;
+            if (sc > maxOpp) { maxOpp = sc; targetSeat = s; }
+          }
+          if (targetSeat !== null && maxOpp > 0) {
+            state.scores[targetSeat] -= 1;
+            state.scores[seat] = (state.scores[seat] || 0) + 1;
+            events.push({ type: 'void_steal', seat, fromSeat: targetSeat });
+          } else {
+            state.scores[seat] = (state.scores[seat] || 0) + 1;
+            events.push({ type: 'void_steal', seat, fromSeat: null });
+          }
+        }
+
+        // 2. Twin stars: first triangle using an unused twin star draws shortest valid edge on partner twin star
+        const hitTwin = claimedTriangles
+          .flatMap(t => [t.a, t.b, t.c])
+          .map(id => state.stars[id])
+          .find(st => st && st.twin && !st.twinUsed);
+        if (hitTwin) {
+          const partner = state.stars.find(st => st.twin && st.id !== hitTwin.id);
+          state.stars.forEach(st => { if (st.twin) st.twinUsed = true; });
+          if (partner) {
+            let bestPartnerEdge = null;
+            let bestDist = Infinity;
+            for (let k = 0; k < state.stars.length; k++) {
+              if (k === partner.id || !isValidEdge(state, partner.id, k)) continue;
+              const d = dist(partner, state.stars[k]);
+              if (d < bestDist) { bestDist = d; bestPartnerEdge = k; }
+            }
+            if (bestPartnerEdge !== null) {
+              const pu = Math.min(partner.id, bestPartnerEdge);
+              const pv = Math.max(partner.id, bestPartnerEdge);
+              const pTris = findNewTriangles(state, pu, pv);
+              const pEdge = { a: pu, b: pv, owner: seat };
+              state.edges.push(pEdge);
+              const pClaimed = [];
+              let pPoints = 0;
+              for (const pt of pTris) {
+                const c = { a: pt.a, b: pt.b, c: pt.c, owner: seat, points: pt.points, hasGold: pt.hasGold, pulsarIds: pt.pulsarIds, cx: pt.cx, cy: pt.cy };
+                state.triangles.push(c);
+                pClaimed.push(c);
+                pPoints += pt.points;
+              }
+              if (pPoints > 0) state.scores[seat] = (state.scores[seat] || 0) + pPoints;
+              events.push({ type: 'twin_resonance', seat, edge: pEdge, triangles: pClaimed, gainedPoints: pPoints });
+            }
+          }
+        }
+      } else if (state.stepsLeft === 0) {
+        // 3. Burst star: on last step with no triangle claimed, shatter 1 other isolated edge
+        const hitBurst = [state.stars[u], state.stars[v]].find(st => st && st.burst && !st.burstUsed);
+        if (hitBurst) {
+          const triEdges = new Set();
+          for (const tr of state.triangles) {
+            const p = [tr.a, tr.b, tr.c].sort((x, y) => x - y);
+            triEdges.add(`${p[0]}-${p[1]}`);
+            triEdges.add(`${p[1]}-${p[2]}`);
+            triEdges.add(`${p[0]}-${p[2]}`);
+          }
+          const isolated = state.edges.filter(e => !(e.a === u && e.b === v) && !triEdges.has(`${e.a}-${e.b}`));
+          if (isolated.length > 0) {
+            hitBurst.burstUsed = true;
+            const pick = isolated[Math.floor(nextSeatDieRandom(state, seat) * isolated.length)];
+            state.edges = state.edges.filter(e => !(e.a === pick.a && e.b === pick.b));
+            events.push({ type: 'burst_shatter', seat, removedEdge: pick, starId: hitBurst.id });
+          }
         }
       }
 

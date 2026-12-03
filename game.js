@@ -1624,6 +1624,63 @@
             ctx.arc(s.x, s.y, 7.8 * br, 0, Math.PI * 2);
             ctx.stroke();
           }
+        } else if (s.void) {
+          const vCol = isNight ? '#b388eb' : '#5b3a82';
+          ctx.fillStyle = isNight ? '#1b1128' : '#2a183b';
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, sel ? 5.2 : 4.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.save();
+          ctx.setLineDash([2.5, 3]);
+          ctx.strokeStyle = vCol;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 8.6 * br, now * 0.0022, now * 0.0022 + Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        } else if (s.twin) {
+          const tCol = s.twinUsed
+            ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
+            : (isNight ? '#f0a6ca' : '#b85d8e');
+          const r = sel ? 5.8 : 4.8;
+          ctx.fillStyle = tCol;
+          ctx.beginPath();
+          ctx.moveTo(s.x, s.y - r);
+          ctx.lineTo(s.x + r, s.y);
+          ctx.lineTo(s.x, s.y + r);
+          ctx.lineTo(s.x - r, s.y);
+          ctx.closePath();
+          ctx.fill();
+          if (!s.twinUsed) {
+            const ro = r + 3.4 * br;
+            ctx.strokeStyle = tCol;
+            ctx.lineWidth = 1.05;
+            ctx.beginPath();
+            ctx.moveTo(s.x, s.y - ro);
+            ctx.lineTo(s.x + ro, s.y);
+            ctx.lineTo(s.x, s.y + ro);
+            ctx.lineTo(s.x - ro, s.y);
+            ctx.closePath();
+            ctx.stroke();
+          }
+        } else if (s.burst) {
+          const bCol = s.burstUsed
+            ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
+            : (isNight ? '#f29e6d' : '#c95f2b');
+          ctx.strokeStyle = bCol;
+          ctx.lineWidth = 1.2;
+          const arm = (sel ? 10.5 : 8.8) * br;
+          const dArm = arm * 0.68;
+          ctx.beginPath();
+          ctx.moveTo(s.x - arm, s.y); ctx.lineTo(s.x + arm, s.y);
+          ctx.moveTo(s.x, s.y - arm); ctx.lineTo(s.x, s.y + arm);
+          ctx.moveTo(s.x - dArm, s.y - dArm); ctx.lineTo(s.x + dArm, s.y + dArm);
+          ctx.moveTo(s.x - dArm, s.y + dArm); ctx.lineTo(s.x + dArm, s.y - dArm);
+          ctx.stroke();
+          ctx.fillStyle = bCol;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, sel ? 4.4 : 3.6, 0, Math.PI * 2);
+          ctx.fill();
         } else {
           ctx.fillStyle = sel
             ? (state.turn === 1 ? (isNight ? '#e08b67' : '#d46f4d') : (isNight ? '#63a8a8' : '#468585'))

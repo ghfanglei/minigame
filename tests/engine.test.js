@@ -59,8 +59,8 @@ test('exports canonical constants, 4-color mineral palette, STAGES, MULTI_PRESET
     nightRgb: '149, 181, 114'
   });
 
-  assert.equal(Engine.STAGES.length, 5);
-  assert.deepEqual(Object.keys(Engine.MULTI_PRESETS), ['intro', 'gold', 'pulsar', 'mist', 'nebula']);
+  assert.equal(Engine.STAGES.length, 8);
+  assert.deepEqual(Object.keys(Engine.MULTI_PRESETS), ['intro', 'gold', 'pulsar', 'mist', 'nebula', 'miracle']);
 });
 
 test('mulberry32, hashString, and viewport transform round-trip between logical and screen coords', () => {
