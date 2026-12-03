@@ -1129,8 +1129,33 @@
         }
       }
 
+      if (state.mode === 'daily' && Transport && dom.dailyLbBox) {
+        dom.dailyLbBox.classList.remove('hidden');
+        const dateKey = new Date().toISOString().slice(0, 10);
+        Transport.fetchDailyTop(dateKey).then((res) => {
+          const list = Array.isArray(res) ? res : (res && res.entries) || [];
+          renderDailyLeaderboard(list);
+        }).catch(() => {});
+      } else if (dom.dailyLbBox) {
+        dom.dailyLbBox.classList.add('hidden');
+      }
+
       dom.resultOverlay.classList.remove('hidden');
     }, 620);
+  }
+
+  function renderDailyLeaderboard(list) {
+    if (!dom.dailyLbList) return;
+    if (!list || !list.length) {
+      dom.dailyLbList.innerHTML = '<div class="daily-lb-row"><span>暂无今日战绩</span><span>—</span></div>';
+      return;
+    }
+    dom.dailyLbList.innerHTML = list.slice(0, 10).map((item, idx) => `
+      <div class="daily-lb-row">
+        <span>#${idx + 1} ${item.name || '星旅人'}</span>
+        <span>${item.score} 分</span>
+      </div>
+    `).join('');
   }
 
   // --- Adaptive AI ---
@@ -1294,6 +1319,17 @@
     c.font = '12.5px monospace';
     c.fillText(`挑战口令：STAR-${info.code.slice(0, 40)}${info.code.length > 40 ? '...' : ''}`, pw / 2, 882);
 
+    if ((state.playerCount || 2) > 2 || state.mode === 'room') {
+      const standings = Engine ? Engine.computeStandings(state) : [];
+      c.font = '600 18px "Avenir Next", sans-serif';
+      c.textAlign = 'center';
+      standings.slice(0, 4).forEach((st, idx) => {
+        const pal = Engine && Engine.PLAYER_PALETTE && Engine.PLAYER_PALETTE[st.seat];
+        c.fillStyle = pal ? (isNight ? pal.night : pal.dawn) : (isNight ? '#edeae4' : '#242830');
+        c.fillText(`#${idx + 1} P${st.seat} · ${st.score} 分`, pw / 2, 760 + idx * 28);
+      });
+    }
+
     c.fillStyle = isNight ? '#687082' : '#9c9890';
     c.font = '12px "Avenir Next", sans-serif';
     c.fillText('star.qingningji.cn', pw / 2, 944);
@@ -1379,6 +1415,11 @@
     const isNight = savedProgress.theme === 'night';
     // Harmonized mineral RGBs: Terracotta vs Celadon Sage
     const cP1 = isNight ? '224, 139, 103' : '212, 111, 77';
+    const getSeatRgb = (seat) => {
+      const pal = Engine && Engine.PLAYER_PALETTE && Engine.PLAYER_PALETTE[seat];
+      if (pal) return isNight ? pal.nightRgb : pal.dawnRgb;
+      return seat === 1 ? cP1 : cP2;
+    };
     const cP2 = isNight ? '99, 168, 168' : '70, 133, 133';
 
     bgCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
@@ -1435,7 +1476,7 @@
         const A = state.stars[t.a], B = state.stars[t.b], C = state.stars[t.c];
         const age = Math.min(1, (now - t.createdAt) / 420);
         const ease = 1 - Math.pow(1 - age, 3);
-        const col = t.owner === 1 ? cP1 : cP2;
+        const col = getSeatRgb(t.owner);
 
         const grad = ctx.createRadialGradient(t.cx, t.cy, 2, t.cx, t.cy, 95);
         grad.addColorStop(0, `rgba(${col}, ${(isNight ? 0.30 : 0.24) * ease})`);
@@ -1489,7 +1530,7 @@
       // 5. Drawn Edges (Crisp Drafting Lines)
       for (const e of state.edges) {
         const A = state.stars[e.a], B = state.stars[e.b];
-        const col = e.owner === 1 ? cP1 : cP2;
+        const col = getSeatRgb(e.owner);
         ctx.save();
         ctx.strokeStyle = `rgba(${col}, 0.88)`;
         ctx.lineWidth = 1.9;
@@ -1503,7 +1544,7 @@
       // 6. Active Drag / Selection Preview
       if (canAct() && state.selectedStar !== null) {
         const src = state.stars[state.selectedStar];
-        const col = state.turn === 1 ? cP1 : cP2;
+        const col = getSeatRgb(state.turn);
 
         for (let j = 0; j < state.stars.length; j++) {
           if (j !== state.selectedStar && isValidEdge(state.selectedStar, j)) {
@@ -1593,7 +1634,7 @@
         }
 
         if (sel) {
-          const col = state.turn === 1 ? cP1 : cP2;
+          const col = getSeatRgb(state.turn);
           ctx.strokeStyle = `rgba(${col}, 0.9)`;
           ctx.lineWidth = 1.4;
           ctx.beginPath();
@@ -1736,6 +1777,18 @@
   });
 
   dom.btnSavePoster.addEventListener('click', () => exportChallengePoster());
+
+  if (dom.btnSubmitDaily) {
+    dom.btnSubmitDaily.addEventListener('click', async () => {
+      if (!Transport) return;
+      const dateKey = new Date().toISOString().slice(0, 10);
+      const name = (dom.inpDailyNick && dom.inpDailyNick.value.trim()) || '星旅人';
+      const score = (state.scores && state.scores[1]) || 0;
+      const res = await Transport.submitDailyScore({ dateKey, name, score, seed: state.seed });
+      const list = Array.isArray(res) ? res : (res && res.entries) || [];
+      renderDailyLeaderboard(list);
+    });
+  }
 
   dom.btnStartCodeChallenge.addEventListener('click', () => {
     const parsed = parseChallengeInput(dom.inpChallengeCode.value);
