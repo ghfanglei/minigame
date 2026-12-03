@@ -1128,6 +1128,43 @@
           state.stepsLeft += bonusSteps;
         }
 
+        // Combo bonus: 2+ triangles in the same turn grant +1 extra point per triangle
+        state.turnCombo = (state.turnCombo || 0) + claimedTriangles.length;
+        if (state.turnCombo >= 2) {
+          const comboBonus = Math.min(claimedTriangles.length, state.turnCombo - 1);
+          if (comboBonus > 0) {
+            state.scores[seat] = (state.scores[seat] || 0) + comboBonus;
+            events.push({ type: 'combo', seat, combo: state.turnCombo, bonus: comboBonus });
+          }
+        }
+
+        // Territory Assimilation: opponent triangles flanked on >= 2 edges by seat's triangles flip!
+        const shareEdge = (t1, t2) => {
+          const s1 = [t1.a, t1.b, t1.c];
+          const s2 = [t2.a, t2.b, t2.c];
+          let c = 0;
+          for (const v of s1) if (s2.includes(v)) c++;
+          return c === 2;
+        };
+        const flipped = [];
+        for (const opp of state.triangles) {
+          if (opp.owner === seat) continue;
+          let adjMine = 0;
+          for (const mine of state.triangles) {
+            if (mine.owner === seat && shareEdge(opp, mine)) adjMine++;
+          }
+          if (adjMine >= 2) {
+            const oldOwner = opp.owner;
+            opp.owner = seat;
+            state.scores[oldOwner] = Math.max(0, (state.scores[oldOwner] || 0) - opp.points);
+            state.scores[seat] = (state.scores[seat] || 0) + opp.points;
+            flipped.push({ a: opp.a, b: opp.b, c: opp.c, cx: opp.cx, cy: opp.cy, points: opp.points, fromSeat: oldOwner });
+          }
+        }
+        if (flipped.length > 0) {
+          events.push({ type: 'assimilate', seat, flipped });
+        }
+
         // 1. Void star: steal 1 point from highest-scoring opponent (or +1 if all opponents have 0)
         const hasVoid = claimedTriangles.some(t => [t.a, t.b, t.c].some(id => state.stars[id] && state.stars[id].void));
         if (hasVoid) {
