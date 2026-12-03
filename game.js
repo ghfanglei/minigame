@@ -6,6 +6,8 @@
  */
 
 (() => {
+  const Engine = window.ThirdStarEngine;
+  const Transport = window.ThirdStarTransport;
   // --- Deterministic PRNG for Seeded Fair Challenges ---
   function mulberry32(seed) {
     let a = seed >>> 0;
@@ -322,6 +324,8 @@
     useGameSound: $('useGameSound'),
     lblStageName: $('lblStageName'),
     lblChallengeTarget: $('lblChallengeTarget'),
+    lblSubStatus: $('lblSubStatus'),
+    scoreStrip: $('scoreStrip'),
     sideP1: $('sideP1'),
     sideP2: $('sideP2'),
     lblP1: $('lblP1'),
@@ -349,10 +353,34 @@
     resBadge: $('resBadge'),
     resHeadline: $('resHeadline'),
     resSub: $('resSub'),
+    resScoreRow: $('resScoreRow'),
+    resRankList: $('resRankList'),
+    dailyLbBox: $('dailyLbBox'),
+    inpDailyNick: $('inpDailyNick'),
+    btnSubmitDaily: $('btnSubmitDaily'),
+    dailyLbList: $('dailyLbList'),
     resWho1: $('resWho1'),
     resWho2: $('resWho2'),
     resPts1: $('resPts1'),
     resPts2: $('resPts2'),
+    lobbyOverlay: $('lobbyOverlay'),
+    lobbyTabs: $('lobbyTabs'),
+    lobbyConfigPane: $('lobbyConfigPane'),
+    lobbyJoinPane: $('lobbyJoinPane'),
+    lobbyWaitPane: $('lobbyWaitPane'),
+    lobbyCountSeg: $('lobbyCountSeg'),
+    lobbyPresetList: $('lobbyPresetList'),
+    btnLobbyCreate: $('btnLobbyCreate'),
+    btnLobbyLocalStart: $('btnLobbyLocalStart'),
+    inpJoinCode: $('inpJoinCode'),
+    btnLobbyJoin: $('btnLobbyJoin'),
+    lobbyCodeText: $('lobbyCodeText'),
+    lobbyModeTag: $('lobbyModeTag'),
+    lobbySeats: $('lobbySeats'),
+    btnCopyRoomInvite: $('btnCopyRoomInvite'),
+    btnOpenTestWin: $('btnOpenTestWin'),
+    btnLobbyStart: $('btnLobbyStart'),
+    btnCloseLobby: $('btnCloseLobby'),
     btnNextAction: $('btnNextAction'),
     btnShareChallenge: $('btnShareChallenge'),
     btnReplaySame: $('btnReplaySame'),
@@ -1608,7 +1636,7 @@
   dom.btnPvP.addEventListener('click', () => {
     sfx.select();
     state.challengeInfo = null;
-    startMatch('pvp');
+    openLobby();
   });
 
   dom.btnEnterCode.addEventListener('click', () => {
@@ -1727,6 +1755,354 @@
     dom.challengeOverlay.classList.add('hidden');
   });
 
+  // ==========================================================================
+  // MULTIPLAYER LOBBY, ROOM SYNC, 4-COLOR HUD & DAILY TOP 10
+  // ==========================================================================
+  const lobbyState = {
+    tab: 'create',
+    playerCount: 2,
+    presetIdx: 0,
+    room: null,
+    mySeat: 0,
+    lastEdgeCount: 0,
+    lastTriCount: 0,
+    deadlineTimer: null
+  };
+
+  const roomClient = Transport ? Transport.createRoomClient({
+    onRoomState: (snap) => syncRoomSnapshot(snap),
+    onError: (msg) => {
+      if (dom.coachBar) dom.coachBar.textContent = msg || '房间连接异常';
+    },
+    onModeChange: (m) => {
+      if (dom.lobbyModeTag) dom.lobbyModeTag.textContent = m === 'ws' ? '联机' : '轮询';
+    }
+  }) : null;
+  const connectPromise = roomClient ? roomClient.connect() : Promise.resolve();
+
+  function renderLobbyPresets() {
+    if (!dom.lobbyPresetList || !Engine) return;
+    const presets = Object.entries(Engine.MULTI_PRESETS || {});
+    dom.lobbyPresetList.innerHTML = presets.map(([key, p], idx) => `
+      <button class="preset-btn ${idx === lobbyState.presetIdx ? 'active' : ''}" data-preset-idx="${idx}">
+        <span>${p.name}</span>
+        <span class="preset-meta">${p.starCount}星</span>
+      </button>
+    `).join('');
+    dom.lobbyPresetList.querySelectorAll('.preset-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        lobbyState.presetIdx = Number(btn.dataset.presetIdx);
+        renderLobbyPresets();
+      });
+    });
+  }
+
+  function openLobby(initialTab = 'create') {
+    lobbyState.tab = initialTab;
+    dom.lobbyOverlay.classList.remove('hidden');
+    dom.lobbyTabs.querySelectorAll('.lobby-tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.lobbyTab === initialTab);
+    });
+    dom.lobbyConfigPane.classList.toggle('hidden', initialTab === 'join' || !!lobbyState.room);
+    dom.lobbyJoinPane.classList.toggle('hidden', initialTab !== 'join' || !!lobbyState.room);
+    dom.lobbyWaitPane.classList.toggle('hidden', !lobbyState.room);
+    dom.btnLobbyCreate.classList.toggle('hidden', initialTab !== 'create');
+    dom.btnLobbyLocalStart.classList.toggle('hidden', initialTab !== 'local');
+    renderLobbyPresets();
+  }
+
+  function renderLobbySeats(room) {
+    if (!dom.lobbySeats || !room) return;
+    const isHost = lobbyState.isCreator || (room.hostClientId ? room.hostClientId === Transport.getClientId() : lobbyState.mySeat === (room.hostSeat || 1));
+    dom.lobbySeats.innerHTML = room.seats.map((s) => {
+      const occupied = !!(s.clientId || s.isAi || s.occupied || s.connected || (s.kind && s.kind !== 'open') || (s.name && s.name !== '空位'));
+      const label = s.isAi ? `${s.name} (AI)` : (occupied ? s.name : '空位等待加入');
+      const canToggleAi = isHost && s.seat > 1 && !s.clientId;
+      return `
+        <div class="seat-pill p${s.seat} ${occupied ? 'occupied' : ''}" data-seat="${s.seat}">
+          <div class="seat-left">
+            <span class="seat-dot"></span>
+            <span>${label}</span>
+          </div>
+          ${canToggleAi ? `<button class="seat-ai-btn" data-toggle-ai="${s.seat}">${s.isAi ? '取消 AI' : '+ AI 陪练'}</button>` : ''}
+        </div>
+      `;
+    }).join('');
+    dom.lobbySeats.querySelectorAll('[data-toggle-ai]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seat = Number(btn.dataset.toggleAi);
+        const target = room.seats.find((x) => x.seat === seat);
+        if (target && roomClient) {
+          roomClient.send({ type: 'set_seat_ai', code: room.code, seat, enabled: !target.isAi });
+        }
+      });
+    });
+  }
+
+  function renderMultiScoreStrip() {
+    if (!dom.scoreStrip || !Engine) return;
+    const count = state.playerCount || 2;
+    if (count < 3) {
+      dom.scoreStrip.classList.remove('multi');
+      dom.scoreStrip.style.removeProperty('--cols');
+      dom.lblSubStatus.classList.add('hidden');
+      return;
+    }
+    dom.scoreStrip.classList.add('multi');
+    dom.scoreStrip.style.setProperty('--cols', String(count));
+    const seats = (lobbyState.room && lobbyState.room.seats) || [];
+    dom.scoreStrip.innerHTML = Array.from({ length: count }, (_, idx) => {
+      const seat = idx + 1;
+      const seatInfo = seats.find((s) => s.seat === seat);
+      const name = seat === state.mySeat ? '你' : (seatInfo ? seatInfo.name : `P${seat}`);
+      const pts = (state.scores && state.scores[seat]) || 0;
+      return `
+        <div class="score-card p${seat} ${state.turn === seat ? 'active' : ''}">
+          <span class="sc-left">
+            <span class="sc-dot"></span>
+            <span class="sc-name">${name}</span>
+          </span>
+          <span class="sc-pts">${pts}</span>
+        </div>
+      `;
+    }).join('');
+    dom.lblSubStatus.classList.remove('hidden');
+  }
+
+  function updateRoomCountdown() {
+    if (state.mode !== 'room' || !state.turnDeadline) return;
+    const sec = Math.max(0, Math.ceil((state.turnDeadline - Date.now()) / 1000));
+    const remain = Math.max(0, (state.totalPossibleTris || 0) - (state.triangles ? state.triangles.length : 0));
+    if (dom.lblSubStatus) {
+      dom.lblSubStatus.textContent = `剩余 ${remain} 格 · ${sec}s`;
+    }
+  }
+
+  function syncRoomSnapshot(payload) {
+    const snap = payload && payload.room ? payload.room : payload;
+    if (!snap || !snap.seats) return;
+    lobbyState.room = snap;
+    const myId = Transport.getClientId();
+    const mySeatObj = snap.seats.find((s) => s.clientId === myId || s.isMe);
+    lobbyState.mySeat = snap.mySeat || (mySeatObj ? mySeatObj.seat : (lobbyState.isCreator ? 1 : 2));
+
+    if (snap.status === 'waiting' || snap.status === 'lobby') {
+      dom.lobbyConfigPane.classList.add('hidden');
+      dom.lobbyJoinPane.classList.add('hidden');
+      dom.lobbyWaitPane.classList.remove('hidden');
+      dom.lobbyCodeText.textContent = snap.code;
+      renderLobbySeats(snap);
+      const isHost = lobbyState.isCreator || (snap.hostClientId ? snap.hostClientId === myId : lobbyState.mySeat === (snap.hostSeat || 1));
+      dom.btnLobbyStart.disabled = !isHost;
+      return;
+    }
+
+    if (snap.status === 'playing' || snap.status === 'ended') {
+      dom.lobbyOverlay.classList.add('hidden');
+      dom.homeScreen.classList.add('hidden');
+      dom.gameScreen.classList.remove('hidden');
+      resizeAll();
+      state.screen = 'game';
+      state.mode = 'room';
+      state.mySeat = lobbyState.mySeat;
+
+      const m = snap.match;
+      if (m) {
+        const prevEdges = lobbyState.lastEdgeCount;
+        const prevTris = lobbyState.lastTriCount;
+        Object.assign(state, {
+          playerCount: m.playerCount,
+          stars: m.stars,
+          edges: (m.edges || []).map((e) => (e && e.born != null ? e : Object.assign({ born: 0 }, e))),
+          triangles: (m.triangles || []).map((t) => (t && t.born != null ? t : Object.assign({ born: 0 }, t))),
+          scores: m.scores,
+          turn: m.turn,
+          phase: m.phase,
+          movesLeft: m.stepsLeft != null ? m.stepsLeft : m.movesLeft,
+          rollVal: m.dice != null ? m.dice : m.rollVal,
+          turnDeadline: m.turnDeadline,
+          rerollsLeft: m.rerollsLeft,
+          bankedSteps: m.bankedSteps,
+          mist: m.mist,
+          totalPossibleTris: m.totalPossibleTris,
+          hitRadius: m.hitRadius,
+          gameOver: m.gameOver
+        });
+        if (m.edges.length > prevEdges) sfx.select();
+        if (m.triangles.length > prevTris) sfx.tone(587.33, 0.35, 'triangle', 0.08);
+        lobbyState.lastEdgeCount = m.edges.length;
+        lobbyState.lastTriCount = m.triangles.length;
+      }
+
+      renderMultiScoreStrip();
+      updateRoomCountdown();
+      if (!lobbyState.deadlineTimer) {
+        lobbyState.deadlineTimer = setInterval(updateRoomCountdown, 1000);
+      }
+
+      const isMyTurn = state.turn === state.mySeat && !state.gameOver;
+      dom.btnOrb.disabled = !(isMyTurn && state.phase === 'roll');
+      dom.btnOrb.classList.toggle('waiting', !isMyTurn || state.phase !== 'roll');
+      dom.orbDieBox.innerHTML = renderDieSVG(state.phase === 'draw' ? state.rollVal : null);
+      dom.orbLabel.textContent = isMyTurn
+        ? (state.phase === 'roll' ? '摇出步数' : `还剩 ${state.movesLeft} 步`)
+        : `等待 P${state.turn}`;
+      dom.coachBar.textContent = isMyTurn
+        ? (state.phase === 'roll' ? '轮到你了，轻触下方骰子' : `拖拽连接两颗星（剩 ${state.movesLeft} 步）`)
+        : `等待 P${state.turn} 行动中…`;
+
+      if (snap.status === 'ended' && m && m.standings) {
+        dom.resultOverlay.classList.remove('hidden');
+        dom.resScoreRow.classList.add('hidden');
+        dom.resRankList.classList.remove('hidden');
+        dom.dailyLbBox.classList.add('hidden');
+        const winner = m.standings[0];
+        dom.resBadge.textContent = `房间 ${snap.code} · 终局战报`;
+        dom.resHeadline.textContent = winner && winner.seat === state.mySeat ? '你赢下了这片星图' : `P${winner ? winner.seat : 1} 领衔星图`;
+        dom.resRankList.innerHTML = m.standings.map((st, idx) => {
+          const wins = (snap.wins && snap.wins[st.seat]) || 0;
+          return `
+            <div class="rank-row p${st.seat}">
+              <div class="rank-left">
+                <span class="rank-badge">#${idx + 1}</span>
+                <span>${st.seat === state.mySeat ? '你' : `P${st.seat}`}</span>
+              </div>
+              <div class="rank-right">
+                ${wins > 0 ? `<span class="rank-wins">×${wins} 胜</span>` : ''}
+                <span>${st.score} 分</span>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+  }
+
+  // Lobby UI bindings
+  if (dom.lobbyTabs) {
+    dom.lobbyTabs.querySelectorAll('.lobby-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        openLobby(tab.dataset.lobbyTab);
+      });
+    });
+  }
+  if (dom.lobbyCountSeg) {
+    dom.lobbyCountSeg.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        lobbyState.playerCount = Number(btn.dataset.lobbyCount);
+        dom.lobbyCountSeg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+  }
+  if (dom.btnLobbyCreate) {
+    dom.btnLobbyCreate.addEventListener('click', () => {
+      if (!roomClient) return;
+      const entries = Object.entries(Engine.MULTI_PRESETS || {});
+      const entry = entries[lobbyState.presetIdx] || entries[0];
+      lobbyState.isCreator = true;
+      connectPromise.then(() => {
+        roomClient.send({
+          type: 'create_room',
+          name: '房主',
+          maxPlayers: lobbyState.playerCount,
+          presetKey: entry ? entry[0] : 'intro'
+        });
+      });
+    });
+  }
+  if (dom.btnLobbyLocalStart) {
+    dom.btnLobbyLocalStart.addEventListener('click', () => {
+      dom.lobbyOverlay.classList.add('hidden');
+      state.playerCount = lobbyState.playerCount;
+      startMatch('pvp');
+      renderMultiScoreStrip();
+    });
+  }
+  if (dom.btnLobbyJoin) {
+    dom.btnLobbyJoin.addEventListener('click', () => {
+      const code = (dom.inpJoinCode.value || '').trim().toUpperCase();
+      if (code.length === 4 && roomClient) {
+        roomClient.send({ type: 'join_room', code, name: '旅人' });
+      }
+    });
+  }
+  if (dom.btnLobbyStart) {
+    dom.btnLobbyStart.addEventListener('click', () => {
+      if (roomClient && lobbyState.room) {
+        roomClient.send({ type: 'start_match', code: lobbyState.room.code });
+      }
+    });
+  }
+  if (dom.btnCopyRoomInvite) {
+    dom.btnCopyRoomInvite.addEventListener('click', async () => {
+      if (!lobbyState.room) return;
+      const url = `${window.location.origin}${window.location.pathname}?room=${lobbyState.room.code}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        dom.btnCopyRoomInvite.textContent = '已复制邀请链接';
+      } catch (_) {}
+    });
+  }
+  if (dom.btnOpenTestWin) {
+    dom.btnOpenTestWin.addEventListener('click', () => {
+      if (!lobbyState.room) return;
+      window.open(`${window.location.origin}${window.location.pathname}?room=${lobbyState.room.code}`, '_blank');
+    });
+  }
+  if (dom.btnCloseLobby) {
+    dom.btnCloseLobby.addEventListener('click', () => {
+      dom.lobbyOverlay.classList.add('hidden');
+    });
+  }
+
+  // Intercept orb & canvas actions in room mode (capture phase so we don't mutate local state)
+  dom.btnOrb.addEventListener('click', (e) => {
+    if (state.mode !== 'room') return;
+    e.stopImmediatePropagation();
+    if (state.turn === state.mySeat && state.phase === 'roll' && roomClient && lobbyState.room) {
+      roomClient.send({ type: 'match_action', code: lobbyState.room.code, action: { type: 'roll' } });
+    }
+  }, true);
+
+  let roomDragStartIdx = -1;
+  gameCanvas.addEventListener('pointerdown', (e) => {
+    if (state.mode !== 'room') return;
+    e.stopImmediatePropagation();
+    if (state.turn !== state.mySeat || state.phase !== 'draw') return;
+    const rect = gameCanvas.getBoundingClientRect();
+    const tf = Engine.computeViewportTransform(state.w, state.h);
+    const pt = Engine.screenToLogical(e.clientX - rect.left, e.clientY - rect.top, tf);
+    let best = -1, bestD = state.hitRadius || 24;
+    state.stars.forEach((s, i) => {
+      const d = Math.hypot(s.x - pt.x, s.y - pt.y);
+      if (d <= bestD) { bestD = d; best = i; }
+    });
+    roomDragStartIdx = best;
+  }, true);
+
+  gameCanvas.addEventListener('pointerup', (e) => {
+    if (state.mode !== 'room') return;
+    e.stopImmediatePropagation();
+    if (roomDragStartIdx < 0 || state.turn !== state.mySeat || state.phase !== 'draw') {
+      roomDragStartIdx = -1;
+      return;
+    }
+    const rect = gameCanvas.getBoundingClientRect();
+    const tf = Engine.computeViewportTransform(state.w, state.h);
+    const pt = Engine.screenToLogical(e.clientX - rect.left, e.clientY - rect.top, tf);
+    let best = -1, bestD = state.hitRadius || 24;
+    state.stars.forEach((s, i) => {
+      const d = Math.hypot(s.x - pt.x, s.y - pt.y);
+      if (d <= bestD) { bestD = d; best = i; }
+    });
+    if (best >= 0 && best !== roomDragStartIdx && roomClient && lobbyState.room) {
+      roomClient.send({ type: 'match_action', code: lobbyState.room.code, action: { type: 'edge', a: roomDragStartIdx, b: best } });
+    }
+    roomDragStartIdx = -1;
+  }, true);
+
+  window.__tsDebug = { getState: () => state };
+
   window.addEventListener('resize', resizeAll);
 
   // --- Boot ---
@@ -1737,10 +2113,19 @@
   updateHomeCTA();
   requestAnimationFrame(loop);
 
-  const urlChallenge = parseChallengeInput(window.location.search);
-  if (urlChallenge) {
-    state.challengeInfo = urlChallenge;
-    state.selectedStageIdx = urlChallenge.stageIdx;
-    startMatch('challenge', urlChallenge.seed);
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlRoom = (urlParams.get('room') || '').trim().toUpperCase();
+  if (/^[A-Z0-9]{4}$/.test(urlRoom) && roomClient) {
+    openLobby('join');
+    connectPromise.then(() => {
+      roomClient.send({ type: 'join_room', code: urlRoom, name: '旅人' });
+    });
+  } else {
+    const urlChallenge = parseChallengeInput(window.location.search);
+    if (urlChallenge) {
+      state.challengeInfo = urlChallenge;
+      state.selectedStageIdx = urlChallenge.stageIdx;
+      startMatch('challenge', urlChallenge.seed);
+    }
   }
 })();

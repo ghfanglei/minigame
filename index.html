@@ -116,7 +116,7 @@
             </button>
             <button class="cta-secondary" id="btnPvP">
               <svg class="svg-ico"><use href="#ico-users"/></svg>
-              <span>双人同屏</span>
+              <span>多人对弈</span>
             </button>
           </div>
 
@@ -135,6 +135,7 @@
         <div class="stage-title-wrap">
           <div class="stage-name" id="lblStageName">第 1 关 · 初识</div>
           <div class="challenge-banner hidden" id="lblChallengeTarget">目标：超越 12 分</div>
+          <div class="stage-sub-status hidden" id="lblSubStatus">剩余 10 格 · 25s</div>
         </div>
         <div class="nav-right">
           <button class="nav-btn icon-only" id="btnGameTheme" title="切换外观">
@@ -150,7 +151,7 @@
       </header>
 
       <!-- Editorial Minimal Scoreboard -->
-      <section class="score-strip">
+      <section class="score-strip" id="scoreStrip">
         <div class="side p1 active" id="sideP1">
           <span class="side-dot p1"></span>
           <span class="side-label" id="lblP1">你</span>
@@ -217,7 +218,7 @@
         <h2 class="res-headline" id="resHeadline">你赢下了这片星图</h2>
         <p class="res-sub" id="resSub"></p>
 
-        <div class="res-score-row">
+        <div class="res-score-row" id="resScoreRow">
           <div class="res-box p1">
             <span class="res-who" id="resWho1">你</span>
             <span class="res-pts" id="resPts1">0</span>
@@ -227,6 +228,17 @@
             <span class="res-who" id="resWho2">对手</span>
             <span class="res-pts" id="resPts2">0</span>
           </div>
+        </div>
+
+        <div class="res-rank-list hidden" id="resRankList"></div>
+
+        <div class="daily-lb-box hidden" id="dailyLbBox">
+          <div class="daily-lb-submit">
+            <input type="text" id="inpDailyNick" maxlength="10" placeholder="输入昵称上榜" value="星旅人" />
+            <button class="cta-primary compact" id="btnSubmitDaily">提交战绩</button>
+          </div>
+          <div class="daily-lb-head">今日星图 Top 10</div>
+          <div class="daily-lb-list" id="dailyLbList"></div>
         </div>
 
         <div class="res-actions">
@@ -269,8 +281,69 @@
         <button class="text-link mt" id="btnCloseChallenge">关闭窗口</button>
       </div>
     </div>
+    <!-- ================= MODAL: MULTIPLAYER LOBBY ================= -->
+    <div class="overlay hidden" id="lobbyOverlay">
+      <div class="sheet-card lobby-sheet">
+        <div class="sheet-badge">多人星图对弈</div>
+        <h3 class="sheet-title">多人大厅</h3>
+
+        <div class="lobby-tabs" id="lobbyTabs">
+          <button class="lobby-tab active" data-lobby-tab="create">创建房间</button>
+          <button class="lobby-tab" data-lobby-tab="join">输入房号</button>
+          <button class="lobby-tab" data-lobby-tab="local">本地同屏</button>
+        </div>
+
+        <div id="lobbyConfigPane">
+          <div class="lobby-section">
+            <div class="lobby-label">对局人数</div>
+            <div class="lobby-seg" id="lobbyCountSeg">
+              <button class="seg-btn active" data-lobby-count="2">2 人</button>
+              <button class="seg-btn" data-lobby-count="3">3 人</button>
+              <button class="seg-btn" data-lobby-count="4">4 人</button>
+            </div>
+          </div>
+
+          <div class="lobby-section">
+            <div class="lobby-label">规则预设</div>
+            <div class="lobby-presets" id="lobbyPresetList"></div>
+          </div>
+
+          <button class="cta-primary compact" id="btnLobbyCreate">创建联机房间</button>
+          <button class="cta-primary compact hidden" id="btnLobbyLocalStart">开始本地同屏</button>
+        </div>
+
+        <div id="lobbyJoinPane" class="hidden">
+          <div class="lobby-section">
+            <div class="lobby-label">输入 4 位房间号</div>
+            <input type="text" id="inpJoinCode" maxlength="4" placeholder="例如 A7K9" class="lobby-code-input" />
+          </div>
+          <button class="cta-primary compact" id="btnLobbyJoin">加入房间</button>
+        </div>
+
+        <div id="lobbyWaitPane" class="hidden">
+          <div class="room-code-card">
+            <span class="room-code-label">房间号</span>
+            <span class="room-code-val" id="lobbyCodeText">----</span>
+            <span class="room-mode-tag" id="lobbyModeTag">联机</span>
+          </div>
+
+          <div class="lobby-seats" id="lobbySeats"></div>
+
+          <div class="cta-row">
+            <button class="cta-secondary compact" id="btnCopyRoomInvite">复制进房邀请</button>
+            <button class="cta-secondary compact" id="btnOpenTestWin">+ 新开测试窗口</button>
+          </div>
+          <button class="cta-primary compact mt" id="btnLobbyStart">开始对局</button>
+        </div>
+
+        <button class="text-link mt" id="btnCloseLobby">返回首页</button>
+      </div>
+    </div>
   </div>
 
+  <script src="engine.js"></script>
+  <script src="room-core.js"></script>
+  <script src="transport.js"></script>
   <script src="game.js"></script>
 </body>
 </html>
