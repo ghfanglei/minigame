@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 170" role="img" aria-label="第三颗星">
+  <defs>
+    <g id="s">
+      <path d="M0,-20 L5.6,-7.7 L19,-6.2 L9,3 L11.8,16.2 L0,9.6 L-11.8,16.2 L-9,3 L-19,-6.2 L-5.6,-7.7 Z"
+            fill="#ffe594" stroke="#f5d77e" stroke-width="5" stroke-linejoin="round" paint-order="stroke"/>
+      <path d="M0,-20 L5.6,-7.7 L19,-6.2 L9,3 L11.8,16.2 L0,9.6 L-11.8,16.2 L-9,3 L-19,-6.2 L-5.6,-7.7 Z"
+            fill="none" stroke="#9a6e3a" stroke-opacity=".55" stroke-width="1.2" stroke-linejoin="round"/>
+      <circle cx="-7" cy="2" r="2.4" fill="#f08278" fill-opacity=".5"/>
+      <circle cx="7" cy="2" r="2.4" fill="#f08278" fill-opacity=".5"/>
+      <path d="M-6,-3 q2,2 4,0 M2,-3 q2,2 4,0 M-2,2.5 q2,2 4,0" fill="none" stroke="#5a3d22" stroke-width="1.4" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <!-- watercolor triangle -->
+  <path d="M100,28 L36,128 L164,128 Z" fill="#d46f4d" fill-opacity=".14" stroke="none"/>
+  <path d="M100,28 L36,128 M36,128 L164,128" fill="none" stroke="#8a7f70" stroke-width="1.6" stroke-dasharray="4 5" stroke-linecap="round"/>
+  <path d="M164,128 L100,28" fill="none" stroke="#c5913a" stroke-width="1.6" stroke-dasharray="2 6" stroke-linecap="round"/>
+  <use href="#s" x="36" y="128"/>
+  <use href="#s" x="164" y="128"/>
+  <!-- the third star arriving -->
+  <g transform="translate(100 30) scale(1.35)"><use href="#s"/></g>
+  <path d="M122,18 l4,-4 M128,26 l6,-1 M120,10 l1,-6" stroke="#c5913a" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

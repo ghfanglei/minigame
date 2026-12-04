@@ -1362,6 +1362,48 @@
   gameCanvas.addEventListener('touchmove', onMove, { passive: false });
   window.addEventListener('touchend', onUp);
 
+  // Cozy "chubby star" character: rounded 5-point star with a tiny face.
+  function drawChubbyStar(c, x, y, r, awake, isNight, t) {
+    c.save();
+    c.translate(x, y);
+    c.beginPath();
+    for (let k = 0; k < 10; k++) {
+      const a = -Math.PI / 2 + k * Math.PI / 5;
+      const rr = k % 2 === 0 ? r : r * 0.58;
+      const px = Math.cos(a) * rr, py = Math.sin(a) * rr;
+      if (k === 0) c.moveTo(px, py); else c.lineTo(px, py);
+    }
+    c.closePath();
+    c.lineJoin = 'round';
+    c.lineWidth = r * 0.28;
+    c.strokeStyle = awake ? '#f2b84b' : (isNight ? '#e9cf86' : '#f5d77e');
+    c.fillStyle = awake ? '#ffd76a' : (isNight ? '#f3dc9a' : '#ffe594');
+    c.stroke();
+    c.fill();
+    c.lineWidth = 1;
+    c.strokeStyle = 'rgba(120, 84, 40, 0.55)';
+    c.stroke();
+    // blush
+    c.fillStyle = 'rgba(240, 130, 120, 0.45)';
+    c.beginPath(); c.arc(-r * 0.36, r * 0.12, r * 0.13, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.arc(r * 0.36, r * 0.12, r * 0.13, 0, Math.PI * 2); c.fill();
+    // eyes
+    c.strokeStyle = c.fillStyle = '#5a3d22';
+    c.lineWidth = Math.max(0.9, r * 0.09);
+    c.lineCap = 'round';
+    const blink = awake && (t % 3200) < 140;
+    if (awake && !blink) {
+      c.beginPath(); c.arc(-r * 0.2, -r * 0.05, r * 0.08, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(r * 0.2, -r * 0.05, r * 0.08, 0, Math.PI * 2); c.fill();
+    } else {
+      c.beginPath(); c.arc(-r * 0.2, -r * 0.08, r * 0.1, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+      c.beginPath(); c.arc(r * 0.2, -r * 0.08, r * 0.1, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+    }
+    // smile
+    c.beginPath(); c.arc(0, r * 0.08, r * 0.12, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+    c.restore();
+  }
+
   // --- Refined Mineral Watercolor Canvas Loop ---
   function loop(now) {
     requestAnimationFrame(loop);
@@ -1660,12 +1702,7 @@
           ctx.arc(s.x, s.y, sel ? 4.4 : 3.6, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          ctx.fillStyle = sel
-            ? (state.turn === 1 ? (isNight ? '#e08b67' : '#d46f4d') : (isNight ? '#63a8a8' : '#468585'))
-            : (isNight ? '#dde2ec' : '#2f343f');
-          ctx.beginPath();
-          ctx.arc(s.x, s.y, sel ? 4.8 : 3.7, 0, Math.PI * 2);
-          ctx.fill();
+          drawChubbyStar(ctx, s.x, s.y, (sel ? 11 : 9) * (0.97 + 0.03 * br), sel, isNight, now + s.phase * 1000);
         }
 
         if (sel) {
@@ -1673,7 +1710,7 @@
           ctx.strokeStyle = `rgba(${col}, 0.9)`;
           ctx.lineWidth = 1.4;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, 11.5, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, 16, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
