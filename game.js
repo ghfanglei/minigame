@@ -359,6 +359,35 @@
     return true;
   }
 
+  // Human-readable reason why edge (i, j) cannot be drawn.
+  function getInvalidEdgeReason(i, j, edges = state.edges, stars = state.stars) {
+    if (hasEdge(edges, i, j)) return '这两颗星已经连过啦';
+    const A = stars[i], B = stars[j];
+    const clearR = Math.max(15, Math.min(state.w, state.h) * 0.038);
+    for (let k = 0; k < stars.length; k++) {
+      if (k !== i && k !== j && pointToSegDist(stars[k], A, B, true) < clearR) return '中间隔着别的星星';
+    }
+    for (const d of state.darkStars) {
+      if (pointToSegDist(d, A, B, false) < d.r) return '会穿过暗星';
+    }
+    return '不能和已有的线交叉';
+  }
+
+  // Cancel "×" bubble shown next to the selected star.
+  function cancelBubblePos() {
+    const s = state.stars[state.selectedStar];
+    if (!s) return null;
+    const x = Math.min(state.w - 14, Math.max(14, s.x + 22));
+    const y = Math.min(state.h - 14, Math.max(14, s.y - 22));
+    return { x, y, r: 12 };
+  }
+
+  function cancelBubbleHit(x, y) {
+    if (state.selectedStar === null) return false;
+    const b = cancelBubblePos();
+    return !!b && Math.hypot(x - b.x, y - b.y) <= b.r + 6;
+  }
+
   function getAllValidMoves(edges = state.edges) {
     const res = [];
     for (let i = 0; i < state.stars.length; i++) {
@@ -1271,10 +1300,30 @@
     const hit = starHit(p.x, p.y);
     state.pointer.x = p.x; state.pointer.y = p.y;
 
+    if (cancelBubbleHit(p.x, p.y)) {
+      state.selectedStar = null;
+      state.pointer.dragging = false;
+      refreshHUD();
+      return;
+    }
+
     if (hit !== null) {
-      if (state.selectedStar !== null && state.selectedStar !== hit && isValidEdge(state.selectedStar, hit)) {
-        commitEdge(state.selectedStar, hit);
+      if (state.selectedStar === hit) {
+        state.selectedStar = null;
         state.pointer.dragging = false;
+        refreshHUD();
+        return;
+      }
+      if (state.selectedStar !== null) {
+        if (isValidEdge(state.selectedStar, hit)) {
+          commitEdge(state.selectedStar, hit);
+          state.pointer.dragging = false;
+          return;
+        }
+        showToast(getInvalidEdgeReason(state.selectedStar, hit) + '，已改选这颗星');
+        state.selectedStar = hit;
+        state.pointer.dragging = true;
+        refreshHUD();
         return;
       }
       state.selectedStar = hit;
@@ -1315,6 +1364,15 @@
 
   // --- Refined Mineral Watercolor Canvas Loop ---
   function loop(now) {
+    requestAnimationFrame(loop);
+    try {
+      drawFrame(now);
+    } catch (err) {
+      if (!loop._warned) { console.error('[render] frame failed', err); loop._warned = true; }
+    }
+  }
+
+  function drawFrame(now) {
     const isNight = savedProgress.theme === 'night';
     // Harmonized mineral RGBs: Terracotta vs Celadon Sage
     const cP1 = isNight ? '224, 139, 103' : '212, 111, 77';
@@ -1485,6 +1543,23 @@
         }
       }
 
+      // 6.9 Cancel bubble next to the selected star
+      if (canAct() && state.selectedStar !== null) {
+        const b = cancelBubblePos();
+        if (b) {
+          ctx.save();
+          ctx.fillStyle = isNight ? 'rgba(40,48,66,0.92)' : 'rgba(255,253,248,0.95)';
+          ctx.strokeStyle = isNight ? '#9aa6bd' : '#8a7f70';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(b.x - 4, b.y - 4); ctx.lineTo(b.x + 4, b.y + 4);
+          ctx.moveTo(b.x + 4, b.y - 4); ctx.lineTo(b.x - 4, b.y + 4);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
       // 7. Stars (Fine Astrolabe / Printmaking Nodes)
       const paperBg = isNight ? '#192030' : '#fcfbf8';
       for (const s of state.stars) {
@@ -1617,8 +1692,6 @@
         ctx.restore();
       }
     }
-
-    requestAnimationFrame(loop);
   }
 
   // --- Wire UI Events ---
@@ -1892,8 +1965,35 @@
   }
 
   function syncRoomSnapshot(payload) {
+    try {
+      syncRoomSnapshotUnsafe(payload);
+    } catch (err) {
+      console.error('[room] sync failed', err);
+      showToast('房间同步异常，正在重新连接…');
+      ensureVisibleScreen();
+    }
+  }
+
+  // Guarantee that at least the home or game screen is visible (never a blank page).
+  function ensureVisibleScreen() {
+    const gameOk = !dom.gameScreen.classList.contains('hidden') && state.stars && state.stars.length > 0;
+    if (gameOk) return;
+    const homeHidden = dom.homeScreen.classList.contains('hidden');
+    const lobbyHidden = !dom.lobbyOverlay || dom.lobbyOverlay.classList.contains('hidden');
+    if (homeHidden && lobbyHidden) {
+      dom.gameScreen.classList.add('hidden');
+      dom.homeScreen.classList.remove('hidden');
+      state.screen = 'home';
+    }
+  }
+
+  function syncRoomSnapshotUnsafe(payload) {
     const snap = payload && payload.room ? payload.room : payload;
     if (!snap || !snap.seats) return;
+    if ((snap.status === 'playing' || snap.status === 'ended') && !(snap.match && Array.isArray(snap.match.stars) && snap.match.stars.length)) {
+      // Partial snapshot (e.g. during reconnect): keep current screen, wait for the full one.
+      return;
+    }
     lobbyState.room = snap;
     const myId = Transport.getClientId();
     const mySeatObj = snap.seats.find((s) => s.clientId === myId || s.isMe);
@@ -1941,10 +2041,10 @@
           hitRadius: m.hitRadius,
           gameOver: m.gameOver
         });
-        if (m.edges.length > prevEdges) sfx.select();
-        if (m.triangles.length > prevTris) sfx.tone(587.33, 0.35, 'triangle', 0.08);
-        lobbyState.lastEdgeCount = m.edges.length;
-        lobbyState.lastTriCount = m.triangles.length;
+        if (state.edges.length > prevEdges) sfx.select();
+        if (state.triangles.length > prevTris) sfx.tone(587.33, 0.35, 'triangle', 0.08);
+        lobbyState.lastEdgeCount = state.edges.length;
+        lobbyState.lastTriCount = state.triangles.length;
       }
 
       renderMultiScoreStrip();
