@@ -1,22 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 170" role="img" aria-label="第三颗星">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 176" role="img" aria-label="第三颗星">
   <defs>
-    <g id="s">
-      <path d="M0,-20 L5.6,-7.7 L19,-6.2 L9,3 L11.8,16.2 L0,9.6 L-11.8,16.2 L-9,3 L-19,-6.2 L-5.6,-7.7 Z"
-            fill="#ffe594" stroke="#f5d77e" stroke-width="5" stroke-linejoin="round" paint-order="stroke"/>
-      <path d="M0,-20 L5.6,-7.7 L19,-6.2 L9,3 L11.8,16.2 L0,9.6 L-11.8,16.2 L-9,3 L-19,-6.2 L-5.6,-7.7 Z"
-            fill="none" stroke="#9a6e3a" stroke-opacity=".55" stroke-width="1.2" stroke-linejoin="round"/>
-      <circle cx="-7" cy="2" r="2.4" fill="#f08278" fill-opacity=".5"/>
-      <circle cx="7" cy="2" r="2.4" fill="#f08278" fill-opacity=".5"/>
-      <path d="M-6,-3 q2,2 4,0 M2,-3 q2,2 4,0 M-2,2.5 q2,2 4,0" fill="none" stroke="#5a3d22" stroke-width="1.4" stroke-linecap="round"/>
+    <radialGradient id="starGrad" cx="42%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#fff5c8"/>
+      <stop offset="100%" stop-color="#ffd972"/>
+    </radialGradient>
+    <linearGradient id="triGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#e99b7a" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#f3c98b" stop-opacity="0.18"/>
+    </linearGradient>
+    <filter id="starShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#9e7444" flood-opacity="0.22"/>
+    </filter>
+    <!-- Plump curved-petal star body -->
+    <path id="plumpStarBody" d="M 0,-22 C 3.8,-22 5.2,-11.5 8.2,-9.2 C 11.2,-7.0 21.0,-8.5 22.0,-4.8 C 23.0,-1.0 13.8,3.8 13.5,7.4 C 13.2,11.0 18.2,19.6 15.0,21.8 C 11.8,24.0 4.0,15.5 0,15.5 C -4.0,15.5 -11.8,24.0 -15.0,21.8 C -18.2,19.6 -13.2,11.0 -13.5,7.4 C -13.8,3.8 -23.0,-1.0 -22.0,-4.8 C -21.0,-8.5 -11.2,-7.0 -8.2,-9.2 C -5.2,-11.5 -3.8,-22 0,-22 Z"/>
+    <g id="star-sleepy" filter="url(#starShadow)">
+      <use href="#plumpStarBody" fill="url(#starGrad)" stroke="#7a5430" stroke-width="1.6" stroke-linejoin="round"/>
+      <ellipse cx="-7.5" cy="3.2" rx="3.2" ry="1.8" fill="#f29389" fill-opacity="0.55"/>
+      <ellipse cx="7.5" cy="3.2" rx="3.2" ry="1.8" fill="#f29389" fill-opacity="0.55"/>
+      <path d="M -6.8,-2.2 Q -4.8,0.2 -2.8,-2.2 M 2.8,-2.2 Q 4.8,0.2 6.8,-2.2 M -2.4,3.4 Q 0,5.6 2.4,3.4" fill="none" stroke="#634224" stroke-width="1.45" stroke-linecap="round"/>
+    </g>
+    <g id="star-happy" filter="url(#starShadow)">
+      <use href="#plumpStarBody" fill="url(#starGrad)" stroke="#7a5430" stroke-width="1.5" stroke-linejoin="round"/>
+      <ellipse cx="-7.8" cy="3.0" rx="3.4" ry="1.9" fill="#f29389" fill-opacity="0.6"/>
+      <ellipse cx="7.8" cy="3.0" rx="3.4" ry="1.9" fill="#f29389" fill-opacity="0.6"/>
+      <circle cx="-4.8" cy="-2.2" r="1.75" fill="#5a3b20"/>
+      <circle cx="4.8" cy="-2.2" r="1.75" fill="#5a3b20"/>
+      <circle cx="-5.3" cy="-2.8" r="0.6" fill="#fff"/>
+      <circle cx="4.3" cy="-2.8" r="0.6" fill="#fff"/>
+      <path d="M -2.8,2.8 Q 0,5.6 2.8,2.8" fill="none" stroke="#5a3b20" stroke-width="1.5" stroke-linecap="round"/>
     </g>
   </defs>
-  <!-- watercolor triangle -->
-  <path d="M100,28 L36,128 L164,128 Z" fill="#d46f4d" fill-opacity=".14" stroke="none"/>
-  <path d="M100,28 L36,128 M36,128 L164,128" fill="none" stroke="#8a7f70" stroke-width="1.6" stroke-dasharray="4 5" stroke-linecap="round"/>
-  <path d="M164,128 L100,28" fill="none" stroke="#c5913a" stroke-width="1.6" stroke-dasharray="2 6" stroke-linecap="round"/>
-  <use href="#s" x="36" y="128"/>
-  <use href="#s" x="164" y="128"/>
-  <!-- the third star arriving -->
-  <g transform="translate(100 30) scale(1.35)"><use href="#s"/></g>
-  <path d="M122,18 l4,-4 M128,26 l6,-1 M120,10 l1,-6" stroke="#c5913a" stroke-width="1.6" stroke-linecap="round"/>
+
+  <!-- Soft rounded-corner watercolor triangle wash -->
+  <path d="M 103,44 Q 110,33 117,44 L 170,129 Q 177,140 164,140 L 56,140 Q 43,140 50,129 Z" fill="url(#triGrad)"/>
+  <!-- Hand-drawn dashed pencil edges -->
+  <path d="M 110,38 L 46,138 L 174,138 Z" fill="none" stroke="#8f7458" stroke-width="1.8" stroke-dasharray="5 5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Bottom two sleepy stars -->
+  <use href="#star-sleepy" x="46" y="138"/>
+  <use href="#star-sleepy" x="174" y="138"/>
+
+  <!-- Larger arriving 3rd star -->
+  <g transform="translate(110, 38) scale(1.25)">
+    <use href="#star-happy"/>
+  </g>
+
+  <!-- Three tiny 4-point sparkles near arriving star (inside >= 8px margin) -->
+  <path d="M 149,16 C 149.4,19.4 150.6,20.6 154,21 C 150.6,21.4 149.4,22.6 149,26 C 148.6,22.6 147.4,21.4 144,21 C 147.4,20.6 148.6,19.4 149,16 Z" fill="#e5a94e"/>
+  <path d="M 73,20 C 73.3,22.5 74.2,23.4 76.7,23.7 C 74.2,24.0 73.3,24.9 73,27.4 C 72.7,24.9 71.8,24.0 69.3,23.7 C 71.8,23.4 72.7,22.5 73,20 Z" fill="#e99b7a"/>
+  <path d="M 157,41 C 157.2,43.0 158.0,43.8 160,44 C 158.0,44.2 157.2,45.0 157,47 C 156.8,45.0 156.0,44.2 154,44 C 156.0,43.8 156.8,43.0 157,41 Z" fill="#f0c268"/>
 </svg>

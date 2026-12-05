@@ -1199,33 +1199,134 @@ html, body {
 }
 
 /* ==========================================================================
-   暖纸星绘 Cozy Paper theme (Phase 2) — overrides the daylight palette
+   暖纸星绘 Cozy Paper theme (Phase 2) — typography, proportions, and layout
    ========================================================================== */
 :root {
-  --font-serif: "Kaiti SC", "STKaiti", "KaiTi", "Noto Serif SC", serif;
+  --font-serif: "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", ui-rounded, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, sans-serif;
   --bg-page:
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .55 0 0 0 0 .45 0 0 0 0 .3 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"),
     radial-gradient(120% 80% at 50% 0%, #fff8ea 0%, #f6ecd9 60%, #efe2c9 100%);
   --bg-board: #fffaf0;
   --board-border: rgba(150, 115, 70, 0.22);
   --board-shadow: 0 10px 28px rgba(150, 110, 60, 0.12), inset 0 0 0 1px rgba(255, 255, 255, 0.6);
-  --ink: #4a3a2a;
-  --ink-secondary: #8a735a;
-  --ink-tertiary: #b09a7e;
-  --surface: rgba(255, 250, 240, 0.9);
+  --ink: #473626;
+  --ink-secondary: #836c55;
+  --ink-tertiary: #a89179;
+  --surface: rgba(255, 250, 240, 0.92);
   --surface-solid: #fffaf0;
   --line: rgba(150, 115, 70, 0.16);
   --line-strong: rgba(150, 115, 70, 0.3);
-  --btn-primary-bg: #e8a07e;
-  --btn-primary-fg: #fffaf2;
-  --btn-primary-shadow: 0 6px 0 #c97c5c, 0 10px 18px rgba(201, 124, 92, 0.25);
+  --btn-primary-bg: #d97a58;
+  --btn-primary-fg: #fffaf4;
+  --btn-primary-shadow: 0 4px 0 #b85d3d, 0 8px 18px rgba(184, 93, 61, 0.22);
 }
-body:not(.theme-night) { background: var(--bg-page); background-attachment: fixed; }
-.hero-logo { display: block; margin: 0 auto; animation: cozy-bob 3.6s ease-in-out infinite; }
+
+body:not(.theme-night) {
+  background: var(--bg-page);
+  background-attachment: fixed;
+}
+
+.hero { padding: 4px 0 8px; }
+.hero-emblem { margin-bottom: clamp(6px, 1.4vh, 12px); }
+.hero-logo {
+  display: block;
+  width: clamp(118px, 17vh, 152px);
+  height: auto;
+  margin: 0 auto;
+  animation: cozy-bob 3.6s ease-in-out infinite;
+}
 @keyframes cozy-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
-.hero-title { letter-spacing: 0.12em; }
-button, .btn, .nav-btn, .icon-chip, .seg-btn { border-radius: 999px !important; }
-.btn-primary, .mode-card, .stage-card { transition: transform .15s ease, box-shadow .15s ease; }
-.btn-primary:active, .mode-card:active, .stage-card:active { transform: translateY(3px) scale(.98); }
-#gameCanvas { touch-action: none; -webkit-tap-highlight-color: transparent; user-select: none; border-radius: 22px; }
-#unlockToast { border-radius: 18px; background: #fff6e4; color: #6a4f33; border: 1.5px dashed #e3c9a0; box-shadow: 0 8px 22px rgba(150,110,60,.18); }
+
+.hero-en {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 3.5px;
+  padding-left: 3.5px;
+  margin-bottom: 5px;
+}
+.hero-title {
+  font-size: clamp(26px, 4.2vh, 32px);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding-left: 0.1em;
+  margin-bottom: 5px;
+}
+.hero-sub {
+  font-size: 13px;
+  letter-spacing: 1.4px;
+  padding-left: 1.4px;
+}
+
+.home-deck { gap: clamp(10px, 1.6vh, 14px); }
+.stage-picker {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.stage-chip {
+  border-radius: 14px;
+  padding: clamp(8px, 1.2vh, 10px) 4px;
+  border: 1.5px solid rgba(150, 115, 70, 0.16);
+  background: rgba(255, 251, 243, 0.92);
+  box-shadow: 0 2px 6px rgba(130, 95, 50, 0.06);
+}
+.stage-chip.selected {
+  background: rgba(217, 122, 88, 0.14);
+  border-color: #d97a58;
+  box-shadow: 0 3px 10px rgba(217, 122, 88, 0.18);
+}
+.chip-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.cta-primary {
+  border-radius: 18px;
+  padding: clamp(11px, 1.7vh, 14px) 18px;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+.cta-primary:active {
+  transform: translateY(2px) scale(0.99);
+  box-shadow: 0 2px 0 #b85d3d, 0 4px 10px rgba(184, 93, 61, 0.2);
+}
+.cta-main {
+  font-weight: 600;
+  font-size: 15.5px;
+  letter-spacing: 1px;
+}
+.cta-sub {
+  opacity: 0.86;
+  font-size: 11.5px;
+}
+.cta-secondary {
+  border-radius: 14px;
+  border: 1.5px solid rgba(150, 115, 70, 0.18);
+  font-weight: 500;
+  gap: 6px;
+}
+
+.icon-chip, .nav-btn, .seg-btn { border-radius: 999px; }
+.icon-chip .svg-ico, .nav-btn .svg-ico, .cta-secondary .svg-ico {
+  width: 15px;
+  height: 15px;
+}
+
+.btn-primary, .mode-card, .stage-card { transition: transform 0.15s ease, box-shadow 0.15s ease; }
+.btn-primary:active, .mode-card:active, .stage-card:active { transform: translateY(2px) scale(0.99); }
+
+#gameCanvas {
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  border-radius: 22px;
+}
+
+body:not(.theme-night) #unlockToast {
+  border-radius: 18px;
+  background: #fff6e4;
+  color: #6a4f33;
+  border: 1.5px dashed #e3c9a0;
+  box-shadow: 0 8px 22px rgba(150, 110, 60, 0.18);
+}
+

@@ -1362,45 +1362,71 @@
   gameCanvas.addEventListener('touchmove', onMove, { passive: false });
   window.addEventListener('touchend', onUp);
 
-  // Cozy "chubby star" character: rounded 5-point star with a tiny face.
+  // Cozy "chubby star" character: plump curved 5-petal star with radial wash & face.
   function drawChubbyStar(c, x, y, r, awake, isNight, t) {
     c.save();
     c.translate(x, y);
-    c.beginPath();
+    const pts = [];
     for (let k = 0; k < 10; k++) {
-      const a = -Math.PI / 2 + k * Math.PI / 5;
-      const rr = k % 2 === 0 ? r : r * 0.58;
-      const px = Math.cos(a) * rr, py = Math.sin(a) * rr;
-      if (k === 0) c.moveTo(px, py); else c.lineTo(px, py);
+      const a = -Math.PI / 2 + (k * Math.PI) / 5;
+      const rr = k % 2 === 0 ? r * 1.16 : r * 0.58;
+      pts.push({ x: Math.cos(a) * rr, y: Math.sin(a) * rr });
+    }
+    c.beginPath();
+    c.moveTo((pts[9].x + pts[0].x) * 0.5, (pts[9].y + pts[0].y) * 0.5);
+    for (let k = 0; k < 10; k++) {
+      const p = pts[k];
+      const next = pts[(k + 1) % 10];
+      c.quadraticCurveTo(p.x, p.y, (p.x + next.x) * 0.5, (p.y + next.y) * 0.5);
     }
     c.closePath();
-    c.lineJoin = 'round';
-    c.lineWidth = r * 0.28;
-    c.strokeStyle = awake ? '#f2b84b' : (isNight ? '#e9cf86' : '#f5d77e');
-    c.fillStyle = awake ? '#ffd76a' : (isNight ? '#f3dc9a' : '#ffe594');
-    c.stroke();
+
+    const grad = c.createRadialGradient(-r * 0.18, -r * 0.25, r * 0.1, 0, 0, r * 1.05);
+    if (awake) {
+      grad.addColorStop(0, '#fff6cc');
+      grad.addColorStop(1, '#ffd96e');
+    } else if (isNight) {
+      grad.addColorStop(0, '#f4df9e');
+      grad.addColorStop(1, '#dfbe64');
+    } else {
+      grad.addColorStop(0, '#fff2bf');
+      grad.addColorStop(1, '#f6d77d');
+    }
+
+    c.save();
+    c.shadowColor = isNight ? 'rgba(0, 0, 0, 0.35)' : 'rgba(135, 92, 42, 0.18)';
+    c.shadowBlur = 4;
+    c.shadowOffsetY = 1.5;
+    c.fillStyle = grad;
     c.fill();
-    c.lineWidth = 1;
-    c.strokeStyle = 'rgba(120, 84, 40, 0.55)';
+    c.restore();
+
+    c.lineWidth = Math.max(1.1, r * 0.11);
+    c.lineJoin = 'round';
+    c.strokeStyle = isNight ? 'rgba(92, 66, 30, 0.72)' : 'rgba(118, 80, 38, 0.62)';
     c.stroke();
-    // blush
-    c.fillStyle = 'rgba(240, 130, 120, 0.45)';
-    c.beginPath(); c.arc(-r * 0.36, r * 0.12, r * 0.13, 0, Math.PI * 2); c.fill();
-    c.beginPath(); c.arc(r * 0.36, r * 0.12, r * 0.13, 0, Math.PI * 2); c.fill();
-    // eyes
-    c.strokeStyle = c.fillStyle = '#5a3d22';
-    c.lineWidth = Math.max(0.9, r * 0.09);
+
+    // Rosy cheeks
+    c.fillStyle = 'rgba(242, 140, 130, 0.55)';
+    c.beginPath(); c.ellipse(-r * 0.38, r * 0.13, r * 0.16, r * 0.095, 0, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.ellipse(r * 0.38, r * 0.13, r * 0.16, r * 0.095, 0, 0, Math.PI * 2); c.fill();
+
+    // Eyes & smile
+    c.strokeStyle = c.fillStyle = '#5a3b20';
+    c.lineWidth = Math.max(1.0, r * 0.095);
     c.lineCap = 'round';
     const blink = awake && (t % 3200) < 140;
     if (awake && !blink) {
-      c.beginPath(); c.arc(-r * 0.2, -r * 0.05, r * 0.08, 0, Math.PI * 2); c.fill();
-      c.beginPath(); c.arc(r * 0.2, -r * 0.05, r * 0.08, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(-r * 0.22, -r * 0.06, r * 0.09, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(r * 0.22, -r * 0.06, r * 0.09, 0, Math.PI * 2); c.fill();
+      c.fillStyle = '#fff';
+      c.beginPath(); c.arc(-r * 0.24, -r * 0.09, r * 0.032, 0, Math.PI * 2); c.fill();
+      c.beginPath(); c.arc(r * 0.20, -r * 0.09, r * 0.032, 0, Math.PI * 2); c.fill();
     } else {
-      c.beginPath(); c.arc(-r * 0.2, -r * 0.08, r * 0.1, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
-      c.beginPath(); c.arc(r * 0.2, -r * 0.08, r * 0.1, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+      c.beginPath(); c.arc(-r * 0.22, -r * 0.1, r * 0.11, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+      c.beginPath(); c.arc(r * 0.22, -r * 0.1, r * 0.11, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
     }
-    // smile
-    c.beginPath(); c.arc(0, r * 0.08, r * 0.12, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+    c.beginPath(); c.arc(0, r * 0.09, r * 0.13, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
     c.restore();
   }
 
@@ -1553,9 +1579,9 @@
           if (j !== state.selectedStar && isValidEdge(state.selectedStar, j)) {
             const st = state.stars[j];
             ctx.strokeStyle = `rgba(${col}, 0.45)`;
-            ctx.lineWidth = 1.15;
+            ctx.lineWidth = 1.25;
             ctx.beginPath();
-            ctx.arc(st.x, st.y, 10 + 1.4 * Math.sin(now * 0.005), 0, Math.PI * 2);
+            ctx.arc(st.x, st.y, 14.5 + 1.4 * Math.sin(now * 0.005), 0, Math.PI * 2);
             ctx.stroke();
           }
         }
@@ -1602,24 +1628,26 @@
         }
       }
 
-      // 7. Stars (Fine Astrolabe / Printmaking Nodes)
-      const paperBg = isNight ? '#192030' : '#fcfbf8';
+      // 7. Stars (Cozy Chubby Stars & Special Nodes)
+      const paperBg = isNight ? '#192030' : '#fffaf0';
+      const starScale = state.stars.length >= 18 ? 0.88 : 1.0;
       for (const s of state.stars) {
         const sel = state.selectedStar === s.id;
         const br = 0.9 + 0.1 * Math.sin(now * 0.0028 + s.phase);
+        const isSpecial = s.golden || s.pulsar || s.void || s.twin || s.burst;
         ctx.save();
 
         // Clean paper knockout collar so edges never muddily collide into star centers
         ctx.fillStyle = paperBg;
         ctx.beginPath();
-        ctx.arc(s.x, s.y, s.golden ? 7.5 : 6.2, 0, Math.PI * 2);
+        ctx.arc(s.x, s.y, (isSpecial ? 8.5 : 8.0) * starScale, 0, Math.PI * 2);
         ctx.fill();
 
         if (s.golden) {
           const goldHex = isNight ? '#dfb060' : '#c5913a';
-          const arm = (sel ? 11.5 : 9.5) * br;
+          const arm = (sel ? 12.0 : 10.0) * starScale * br;
           ctx.strokeStyle = goldHex;
-          ctx.lineWidth = 1.15;
+          ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.moveTo(s.x - arm, s.y); ctx.lineTo(s.x + arm, s.y);
           ctx.moveTo(s.x, s.y - arm); ctx.lineTo(s.x, s.y + arm);
@@ -1627,7 +1655,7 @@
 
           ctx.fillStyle = goldHex;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, sel ? 4.8 : 4.0, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, (sel ? 5.0 : 4.2) * starScale, 0, Math.PI * 2);
           ctx.fill();
         } else if (s.pulsar) {
           const pColor = s.pulsarUsed
@@ -1635,34 +1663,34 @@
             : (isNight ? '#7da6d8' : '#52759c');
           ctx.fillStyle = pColor;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, sel ? 4.6 : 3.8, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, (sel ? 4.8 : 4.0) * starScale, 0, Math.PI * 2);
           ctx.fill();
           if (!s.pulsarUsed) {
             ctx.strokeStyle = pColor;
-            ctx.lineWidth = 1.1;
+            ctx.lineWidth = 1.2;
             ctx.beginPath();
-            ctx.arc(s.x, s.y, 7.8 * br, 0, Math.PI * 2);
+            ctx.arc(s.x, s.y, 8.4 * starScale * br, 0, Math.PI * 2);
             ctx.stroke();
           }
         } else if (s.void) {
           const vCol = isNight ? '#b388eb' : '#5b3a82';
           ctx.fillStyle = isNight ? '#1b1128' : '#2a183b';
           ctx.beginPath();
-          ctx.arc(s.x, s.y, sel ? 5.2 : 4.4, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, (sel ? 5.5 : 4.6) * starScale, 0, Math.PI * 2);
           ctx.fill();
           ctx.save();
           ctx.setLineDash([2.5, 3]);
           ctx.strokeStyle = vCol;
-          ctx.lineWidth = 1.25;
+          ctx.lineWidth = 1.3;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, 8.6 * br, now * 0.0022, now * 0.0022 + Math.PI * 2);
+          ctx.arc(s.x, s.y, 9.2 * starScale * br, now * 0.0022, now * 0.0022 + Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         } else if (s.twin) {
           const tCol = s.twinUsed
             ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
             : (isNight ? '#f0a6ca' : '#b85d8e');
-          const r = sel ? 5.8 : 4.8;
+          const r = (sel ? 6.2 : 5.2) * starScale;
           ctx.fillStyle = tCol;
           ctx.beginPath();
           ctx.moveTo(s.x, s.y - r);
@@ -1672,9 +1700,9 @@
           ctx.closePath();
           ctx.fill();
           if (!s.twinUsed) {
-            const ro = r + 3.4 * br;
+            const ro = r + 3.4 * starScale * br;
             ctx.strokeStyle = tCol;
-            ctx.lineWidth = 1.05;
+            ctx.lineWidth = 1.15;
             ctx.beginPath();
             ctx.moveTo(s.x, s.y - ro);
             ctx.lineTo(s.x + ro, s.y);
@@ -1688,8 +1716,8 @@
             ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
             : (isNight ? '#f29e6d' : '#c95f2b');
           ctx.strokeStyle = bCol;
-          ctx.lineWidth = 1.2;
-          const arm = (sel ? 10.5 : 8.8) * br;
+          ctx.lineWidth = 1.3;
+          const arm = (sel ? 11.2 : 9.4) * starScale * br;
           const dArm = arm * 0.68;
           ctx.beginPath();
           ctx.moveTo(s.x - arm, s.y); ctx.lineTo(s.x + arm, s.y);
@@ -1699,18 +1727,18 @@
           ctx.stroke();
           ctx.fillStyle = bCol;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, sel ? 4.4 : 3.6, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, (sel ? 4.6 : 3.8) * starScale, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          drawChubbyStar(ctx, s.x, s.y, (sel ? 11 : 9) * (0.97 + 0.03 * br), sel, isNight, now + s.phase * 1000);
+          drawChubbyStar(ctx, s.x, s.y, (sel ? 12.2 : 10.2) * starScale * (0.97 + 0.03 * br), sel, isNight, now + s.phase * 1000);
         }
 
         if (sel) {
           const col = getSeatRgb(state.turn);
           ctx.strokeStyle = `rgba(${col}, 0.9)`;
-          ctx.lineWidth = 1.4;
+          ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, 16, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, 16.5 * starScale, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
