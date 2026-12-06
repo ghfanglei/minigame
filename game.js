@@ -7,7 +7,19 @@
 
 (() => {
   const Engine = window.ThirdStarEngine;
+  const Renderer = window.ThirdStarRenderer;
   const Transport = window.ThirdStarTransport;
+
+  function haptic(level = 'light') {
+    try {
+      if (typeof wx !== 'undefined' && typeof wx.vibrateShort === 'function') {
+        wx.vibrateShort({ type: level });
+      } else if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(level === 'medium' ? 18 : 10);
+      }
+    } catch (_) {}
+  }
+
   // --- Deterministic PRNG for Seeded Fair Challenges ---
   function mulberry32(seed) {
     let a = seed >>> 0;
@@ -56,7 +68,7 @@
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="4.5"/><circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></svg>`;
   }
 
-  // --- Audio Synthesizer ---
+  // --- Cozy Paper & Pentatonic Audio Synthesizer ---
   class SoundEngine {
     constructor() {
       this.enabled = true;
@@ -79,29 +91,86 @@
       osc.type = type;
       osc.frequency.setValueAtTime(freq, now);
       gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(peak, now + 0.016);
+      gain.gain.exponentialRampToValueAtTime(peak, now + 0.014);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
       osc.connect(gain);
       gain.connect(this.ctx.destination);
       osc.start(now);
       osc.stop(now + duration + 0.04);
     }
-    select() { this.tone(659.25, 0.2, 'sine', 0.055); }
+    select() { this.tone(660, 0.12, 'triangle', 0.05); }
+    cancel() {
+      this.tone(440, 0.12, 'triangle', 0.03);
+      this.tone(392, 0.14, 'sine', 0.025, 0.025);
+    }
     tick(i) {
       const s = [392, 440, 493.88, 587.33, 659.25, 783.99];
       this.tone(s[i % s.length], 0.12, 'triangle', 0.045);
     }
     line() {
-      this.tone(523.25, 0.28, 'sine', 0.07);
-      this.tone(783.99, 0.34, 'triangle', 0.03, 0.035);
+      if (!this.enabled) return;
+      this.init();
+      this.tone(523.25, 0.22, 'sine', 0.045);
+      try {
+        if (this.ctx && typeof this.ctx.createBuffer === 'function') {
+          const sr = this.ctx.sampleRate || 44100;
+          const len = Math.floor(sr * 0.18);
+          const buf = this.ctx.createBuffer(1, len, sr);
+          const ch = buf.getChannelData(0);
+          for (let i = 0; i < len; i++) ch[i] = (Math.random() * 2 - 1) * (1 - i / len);
+          const src = this.ctx.createBufferSource();
+          src.buffer = buf;
+          const filter = this.ctx.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.value = 1800;
+          filter.Q.value = 1.4;
+          const gain = this.ctx.createGain();
+          const now = this.ctx.currentTime;
+          gain.gain.setValueAtTime(0.028, now);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+          src.connect(filter); filter.connect(gain); gain.connect(this.ctx.destination);
+          src.start(now);
+        }
+      } catch (_) {}
     }
     claim(count = 1, special = false) {
       const notes = special
-        ? [523.25, 659.25, 783.99, 987.77, 1174.66]
+        ? [523.25, 587.33, 783.99, 1046.5]
         : count >= 2
-        ? [440, 554.37, 659.25, 880]
-        : [392, 493.88, 587.33, 783.99];
-      notes.forEach((f, idx) => this.tone(f, 0.9, 'sine', 0.08, idx * 0.05));
+        ? [523.25, 587.33]
+        : [523.25];
+      notes.forEach((f, idx) => this.tone(f, count >= 2 ? 0.55 : 0.45, 'sine', 0.075, idx * 0.08));
+    }
+    assimilate() {
+      if (!this.enabled) return;
+      this.init();
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(640, now + 0.14);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.06, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      osc.connect(gain); gain.connect(this.ctx.destination);
+      osc.start(now); osc.stop(now + 0.25);
+    }
+    stamp() {
+      if (!this.enabled) return;
+      this.init();
+      if (!this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(62, now + 0.12);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      osc.connect(gain); gain.connect(this.ctx.destination);
+      osc.start(now); osc.stop(now + 0.2);
     }
     finish(win = true) {
       const notes = win
@@ -175,6 +244,10 @@
     triangles: [],
     popups: [],
     ripples: [],
+    sparkles: [],
+    starMoods: {},
+    shakeStar: null,
+    bubbles: [],
     totalTargetTris: 0,
 
     turn: 1,
@@ -359,26 +432,50 @@
     return true;
   }
 
-  // Human-readable reason why edge (i, j) cannot be drawn.
+  function getRoomTransform() {
+    return state.mode === 'room' ? Engine.computeViewportTransform(state.w, state.h) : null;
+  }
+
+  function toBoardCoords(p) {
+    const tf = getRoomTransform();
+    return tf ? Engine.screenToLogical(p.x, p.y, tf) : p;
+  }
+
+  function boardBounds() {
+    return state.mode === 'room'
+      ? { w: Engine.CANONICAL_W || 360, h: Engine.CANONICAL_H || 480 }
+      : { w: state.w, h: state.h };
+  }
+
+  function isEdgeAllowed(a, b) {
+    if (state.mode === 'room' && Engine && Engine.isValidEdge) {
+      return Engine.isValidEdge(state, a, b);
+    }
+    return isValidEdge(a, b);
+  }
+
+  // Human-readable reason (<= 12 chars) why edge (i, j) cannot be drawn.
   function getInvalidEdgeReason(i, j, edges = state.edges, stars = state.stars) {
     if (hasEdge(edges, i, j)) return '这两颗星已经连过啦';
     const A = stars[i], B = stars[j];
-    const clearR = Math.max(15, Math.min(state.w, state.h) * 0.038);
+    if (!A || !B) return '这两颗星连不上哦';
+    const clearR = state.mode === 'room' ? 14 : Math.max(15, Math.min(state.w, state.h) * 0.038);
     for (let k = 0; k < stars.length; k++) {
-      if (k !== i && k !== j && pointToSegDist(stars[k], A, B, true) < clearR) return '中间隔着别的星星';
+      if (k !== i && k !== j && pointToSegDist(stars[k], A, B, true) < clearR) return '中间隔着别的星星哦';
     }
-    for (const d of state.darkStars) {
-      if (pointToSegDist(d, A, B, false) < d.r) return '会穿过暗星';
+    for (const d of state.darkStars || []) {
+      if (pointToSegDist(d, A, B, false) < d.r) return '会穿过暗星，连不上';
     }
-    return '不能和已有的线交叉';
+    return '会和其他线交叉哦';
   }
 
   // Cancel "×" bubble shown next to the selected star.
   function cancelBubblePos() {
     const s = state.stars[state.selectedStar];
     if (!s) return null;
-    const x = Math.min(state.w - 14, Math.max(14, s.x + 22));
-    const y = Math.min(state.h - 14, Math.max(14, s.y - 22));
+    const bnd = boardBounds();
+    const x = Math.min(bnd.w - 14, Math.max(14, s.x + 22));
+    const y = Math.min(bnd.h - 14, Math.max(14, s.y - 22));
     return { x, y, r: 12 };
   }
 
@@ -386,6 +483,55 @@
     if (state.selectedStar === null) return false;
     const b = cancelBubblePos();
     return !!b && Math.hypot(x - b.x, y - b.y) <= b.r + 6;
+  }
+
+  function spawnSparkles(x, y, count = 6) {
+    const now = performance.now();
+    if (!state.sparkles) state.sparkles = [];
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.6;
+      const spd = 12 + Math.random() * 14;
+      state.sparkles.push({
+        x, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 6,
+        r: 1.4 + Math.random() * 1.0,
+        born: now,
+        life: 580
+      });
+    }
+  }
+
+  function setStarMood(starId, mood, durationMs, delayMs = 0) {
+    const now = performance.now();
+    if (!state.starMoods) state.starMoods = {};
+    const item = { mood, startAt: now + delayMs, until: now + delayMs + durationMs };
+    if (!delayMs || !state.starMoods[starId]) {
+      state.starMoods[starId] = [item];
+    } else {
+      state.starMoods[starId].push(item);
+    }
+  }
+
+  function getStarMood(starId, now) {
+    const list = state.starMoods && state.starMoods[starId];
+    if (!list || !list.length) return null;
+    let active = null;
+    const keep = [];
+    for (const item of list) {
+      if (now < item.until) {
+        keep.push(item);
+        if (now >= item.startAt) active = item;
+      }
+    }
+    if (keep.length) state.starMoods[starId] = keep;
+    else delete state.starMoods[starId];
+    return active;
+  }
+
+  function addFloatingBubble(x, y, text) {
+    if (!state.bubbles) state.bubbles = [];
+    state.bubbles.push({ x, y, text, born: performance.now(), life: 1400 });
   }
 
   function getAllValidMoves(edges = state.edges) {
@@ -647,7 +793,7 @@
         gameCanvas.width = Math.round(rect.width * state.dpr);
         gameCanvas.height = Math.round(rect.height * state.dpr);
         ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-        if (state.stars.length && prevW > 0 && prevH > 0) {
+        if (state.mode !== 'room' && state.stars.length && prevW > 0 && prevH > 0) {
           const sx = state.w / prevW, sy = state.h / prevH;
           state.stars.forEach(s => { s.x *= sx; s.y *= sy; });
           state.darkStars.forEach(d => { d.x *= sx; d.y *= sy; });
@@ -690,6 +836,11 @@
     state.triangles = [];
     state.popups = [];
     state.ripples = [];
+    state.sparkles = [];
+    state.starMoods = {};
+    state.shakeStar = null;
+    state.bubbles = [];
+    state.gameOver = false;
     state.turn = 1;
     state.phase = 'roll';
     state.rolledValue = 0;
@@ -751,6 +902,15 @@
 
   function refreshHUD() {
     syncTopIcons();
+    if (state.mode === 'room') {
+      const isMyTurn = state.turn === state.mySeat && !state.gameOver;
+      if (isMyTurn && state.phase === 'draw') {
+        dom.coachBar.textContent = state.selectedStar !== null
+          ? `点选带圆环的星点连线，点空白处或 × 取消（剩 ${state.movesLeft} 步）`
+          : `轻触或拖拽两颗星连线（剩 ${state.movesLeft} 步）`;
+      }
+      return;
+    }
     const cfg = currentStageConfig();
     const isPvP = state.mode === 'pvp';
 
@@ -892,10 +1052,11 @@
 
   function commitEdge(i, j) {
     if (!isValidEdge(i, j)) return false;
+    const now = performance.now();
     const u = Math.min(i, j), v = Math.max(i, j);
     const tris = findNewTriangles(u, v);
 
-    state.edges.push({ a: u, b: v, owner: state.turn });
+    state.edges.push({ a: u, b: v, owner: state.turn, born: now });
     state.drewThisTurn = true;
     state.stepsLeft--;
     state.selectedStar = null;
@@ -905,9 +1066,10 @@
       let gained = 0;
       let special = false;
       const isNight = savedProgress.theme === 'night';
+      const seatColor = Renderer.getSeatColor(state.turn, isNight);
       tris.forEach(t => {
         t.owner = state.turn;
-        t.createdAt = performance.now();
+        t.createdAt = now;
         state.triangles.push(t);
         gained += t.points;
         if (t.hasGold) special = true;
@@ -918,20 +1080,20 @@
             special = true;
           }
         });
+        setStarMood(t.a, 'happy', 320, 0);
+        setStarMood(t.b, 'happy', 320, 0);
+        setStarMood(t.c, 'happy', 320, 0);
+        spawnSparkles(t.cx, t.cy, 6);
         state.ripples.push({
           x: t.cx, y: t.cy,
-          color: state.turn === 1
-            ? (isNight ? '224, 139, 103' : '212, 111, 77')
-            : (isNight ? '99, 168, 168' : '70, 133, 133'),
-          born: performance.now()
+          color: seatColor.rgb,
+          born: now
         });
         state.popups.push({
           x: t.cx, y: t.cy,
           text: `+${t.points}`,
-          color: state.turn === 1
-            ? (isNight ? '#e89d7c' : '#c05a38')
-            : (isNight ? '#7bc0c0' : '#367070'),
-          born: performance.now()
+          color: seatColor.hex,
+          born: now
         });
       });
       state.scores[state.turn] += gained;
@@ -940,6 +1102,7 @@
         showToast(`脉冲连击：额外奖励 +${bonusSteps} 步`);
       }
       sfx.claim(tris.length, special);
+      haptic(tris.length >= 2 ? 'medium' : 'light');
     } else {
       sfx.line();
     }
@@ -1005,6 +1168,7 @@
     const s1 = state.scores[1], s2 = state.scores[2];
     const p1Win = s1 > s2;
     sfx.finish(p1Win);
+    sfx.stamp();
 
     if (state.mode === 'stage' && p1Win) {
       savedProgress.cleared[state.selectedStageIdx] = true;
@@ -1272,9 +1436,11 @@
     a.click();
   }
 
-  // --- Pointer / Touch Handling ---
+  // --- Pointer / Touch Handling (Unified Local + Room) ---
   function starHit(x, y) {
-    const r = Math.max(25, Math.min(state.w, state.h) * 0.068);
+    const r = state.mode === 'room'
+      ? (state.hitRadius || 24)
+      : Math.max(25, Math.min(state.w, state.h) * 0.068);
     let best = null, bd = r;
     for (const s of state.stars) {
       const d = Math.hypot(s.x - x, s.y - y);
@@ -1285,12 +1451,28 @@
 
   function coords(e) {
     const rect = gameCanvas.getBoundingClientRect();
-    const pt = e.touches ? e.touches[0] : (e.changedTouches ? e.changedTouches[0] : e);
-    return { x: pt.clientX - rect.left, y: pt.clientY - rect.top };
+    const pt = (e.touches && e.touches.length) ? e.touches[0]
+      : ((e.changedTouches && e.changedTouches.length) ? e.changedTouches[0] : e);
+    return toBoardCoords({ x: pt.clientX - rect.left, y: pt.clientY - rect.top });
   }
 
   function canAct() {
-    return state.screen === 'game' && state.phase === 'draw' && (state.mode === 'pvp' || state.turn === 1);
+    if (state.screen !== 'game' || state.phase !== 'draw' || state.gameOver) return false;
+    if (state.mode === 'room') return state.turn === state.mySeat;
+    return state.mode === 'pvp' || state.turn === 1;
+  }
+
+  function commitOrSendEdge(a, b) {
+    if (state.mode === 'room') {
+      if (roomClient && lobbyState.room) {
+        roomClient.send({ type: 'match_action', code: lobbyState.room.code, action: { type: 'edge', a, b } });
+      }
+      state.selectedStar = null;
+      state.pointer.dragging = false;
+      sfx.line();
+      return true;
+    }
+    return commitEdge(a, b);
   }
 
   function onDown(e) {
@@ -1303,6 +1485,7 @@
     if (cancelBubbleHit(p.x, p.y)) {
       state.selectedStar = null;
       state.pointer.dragging = false;
+      sfx.cancel();
       refreshHUD();
       return;
     }
@@ -1311,26 +1494,32 @@
       if (state.selectedStar === hit) {
         state.selectedStar = null;
         state.pointer.dragging = false;
+        sfx.cancel();
         refreshHUD();
         return;
       }
       if (state.selectedStar !== null) {
-        if (isValidEdge(state.selectedStar, hit)) {
-          commitEdge(state.selectedStar, hit);
+        if (isEdgeAllowed(state.selectedStar, hit)) {
+          commitOrSendEdge(state.selectedStar, hit);
           state.pointer.dragging = false;
           return;
         }
-        showToast(getInvalidEdgeReason(state.selectedStar, hit) + '，已改选这颗星');
-        state.selectedStar = hit;
-        state.pointer.dragging = true;
-        refreshHUD();
+        // Invalid target B: keep star A selected, gently shake B and explain in <= 12 chars
+        state.shakeStar = { id: hit, born: performance.now() };
+        state.pointer.dragging = false;
+        const targetStar = state.stars[hit];
+        const reason = getInvalidEdgeReason(state.selectedStar, hit);
+        if (targetStar) addFloatingBubble(targetStar.x, targetStar.y - 22, reason);
+        sfx.cancel();
         return;
       }
       state.selectedStar = hit;
       state.pointer.dragging = true;
       sfx.select();
+      haptic('light');
       refreshHUD();
     } else {
+      if (state.selectedStar !== null) sfx.cancel();
       state.selectedStar = null;
       state.pointer.dragging = false;
       refreshHUD();
@@ -1350,8 +1539,8 @@
     const p = coords(e);
     const hit = starHit(p.x, p.y);
     state.pointer.dragging = false;
-    if (state.selectedStar !== null && hit !== null && hit !== state.selectedStar && isValidEdge(state.selectedStar, hit)) {
-      commitEdge(state.selectedStar, hit);
+    if (state.selectedStar !== null && hit !== null && hit !== state.selectedStar && isEdgeAllowed(state.selectedStar, hit)) {
+      commitOrSendEdge(state.selectedStar, hit);
     }
   }
 
@@ -1362,75 +1551,7 @@
   gameCanvas.addEventListener('touchmove', onMove, { passive: false });
   window.addEventListener('touchend', onUp);
 
-  // Cozy "chubby star" character: plump curved 5-petal star with radial wash & face.
-  function drawChubbyStar(c, x, y, r, awake, isNight, t) {
-    c.save();
-    c.translate(x, y);
-    const pts = [];
-    for (let k = 0; k < 10; k++) {
-      const a = -Math.PI / 2 + (k * Math.PI) / 5;
-      const rr = k % 2 === 0 ? r * 1.16 : r * 0.58;
-      pts.push({ x: Math.cos(a) * rr, y: Math.sin(a) * rr });
-    }
-    c.beginPath();
-    c.moveTo((pts[9].x + pts[0].x) * 0.5, (pts[9].y + pts[0].y) * 0.5);
-    for (let k = 0; k < 10; k++) {
-      const p = pts[k];
-      const next = pts[(k + 1) % 10];
-      c.quadraticCurveTo(p.x, p.y, (p.x + next.x) * 0.5, (p.y + next.y) * 0.5);
-    }
-    c.closePath();
-
-    const grad = c.createRadialGradient(-r * 0.18, -r * 0.25, r * 0.1, 0, 0, r * 1.05);
-    if (awake) {
-      grad.addColorStop(0, '#fff6cc');
-      grad.addColorStop(1, '#ffd96e');
-    } else if (isNight) {
-      grad.addColorStop(0, '#f4df9e');
-      grad.addColorStop(1, '#dfbe64');
-    } else {
-      grad.addColorStop(0, '#fff2bf');
-      grad.addColorStop(1, '#f6d77d');
-    }
-
-    c.save();
-    c.shadowColor = isNight ? 'rgba(0, 0, 0, 0.35)' : 'rgba(135, 92, 42, 0.18)';
-    c.shadowBlur = 4;
-    c.shadowOffsetY = 1.5;
-    c.fillStyle = grad;
-    c.fill();
-    c.restore();
-
-    c.lineWidth = Math.max(1.1, r * 0.11);
-    c.lineJoin = 'round';
-    c.strokeStyle = isNight ? 'rgba(92, 66, 30, 0.72)' : 'rgba(118, 80, 38, 0.62)';
-    c.stroke();
-
-    // Rosy cheeks
-    c.fillStyle = 'rgba(242, 140, 130, 0.55)';
-    c.beginPath(); c.ellipse(-r * 0.38, r * 0.13, r * 0.16, r * 0.095, 0, 0, Math.PI * 2); c.fill();
-    c.beginPath(); c.ellipse(r * 0.38, r * 0.13, r * 0.16, r * 0.095, 0, 0, Math.PI * 2); c.fill();
-
-    // Eyes & smile
-    c.strokeStyle = c.fillStyle = '#5a3b20';
-    c.lineWidth = Math.max(1.0, r * 0.095);
-    c.lineCap = 'round';
-    const blink = awake && (t % 3200) < 140;
-    if (awake && !blink) {
-      c.beginPath(); c.arc(-r * 0.22, -r * 0.06, r * 0.09, 0, Math.PI * 2); c.fill();
-      c.beginPath(); c.arc(r * 0.22, -r * 0.06, r * 0.09, 0, Math.PI * 2); c.fill();
-      c.fillStyle = '#fff';
-      c.beginPath(); c.arc(-r * 0.24, -r * 0.09, r * 0.032, 0, Math.PI * 2); c.fill();
-      c.beginPath(); c.arc(r * 0.20, -r * 0.09, r * 0.032, 0, Math.PI * 2); c.fill();
-    } else {
-      c.beginPath(); c.arc(-r * 0.22, -r * 0.1, r * 0.11, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
-      c.beginPath(); c.arc(r * 0.22, -r * 0.1, r * 0.11, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
-    }
-    c.beginPath(); c.arc(0, r * 0.09, r * 0.13, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
-    c.restore();
-  }
-
-  // --- Refined Mineral Watercolor Canvas Loop ---
+  // --- Cozy Watercolor Canvas Loop ---
   function loop(now) {
     requestAnimationFrame(loop);
     try {
@@ -1442,41 +1563,35 @@
 
   function drawFrame(now) {
     const isNight = savedProgress.theme === 'night';
-    // Harmonized mineral RGBs: Terracotta vs Celadon Sage
-    const cP1 = isNight ? '224, 139, 103' : '212, 111, 77';
-    const getSeatRgb = (seat) => {
-      const pal = Engine && Engine.PLAYER_PALETTE && Engine.PLAYER_PALETTE[seat];
-      if (pal) return isNight ? pal.nightRgb : pal.dawnRgb;
-      return seat === 1 ? cP1 : cP2;
-    };
-    const cP2 = isNight ? '99, 168, 168' : '70, 133, 133';
+    const pal = isNight ? Renderer.PALETTE.dark : Renderer.PALETTE.light;
+    const cP1 = Renderer.getSeatColor(1, isNight).rgb;
+    const getSeatRgb = (seat) => Renderer.getSeatColor(seat, isNight).rgb;
 
     bgCtx.clearRect(0, 0, window.innerWidth, window.innerHeight);
     for (let i = 0; i < bgMotes.length; i++) {
       const b = bgMotes[i];
       const tw = 0.6 + 0.4 * Math.sin(now * 0.0012 * b.s + b.p);
       bgCtx.fillStyle = isNight
-        ? `rgba(220, 228, 242, ${b.a * tw})`
-        : `rgba(165, 154, 138, ${b.a * 0.65 * tw})`;
+        ? `rgba(244, 232, 193, ${b.a * 0.75 * tw})`
+        : `rgba(165, 148, 128, ${b.a * 0.55 * tw})`;
       bgCtx.beginPath();
       bgCtx.arc(b.x * window.innerWidth, b.y * window.innerHeight, b.r, 0, Math.PI * 2);
       bgCtx.fill();
     }
 
     if (state.screen === 'game') {
-      ctx.clearRect(0, 0, state.w, state.h);
+      Renderer.renderPaperBackdrop(ctx, state.w, state.h, state.dpr, isNight);
 
-      // Subtle drafting paper grid dots for editorial refinement
-      ctx.fillStyle = isNight ? 'rgba(255,255,255,0.03)' : 'rgba(42,39,35,0.045)';
-      const step = 28;
-      for (let gx = step; gx < state.w; gx += step) {
-        for (let gy = step; gy < state.h; gy += step) {
-          ctx.fillRect(gx, gy, 1.2, 1.2);
-        }
+      const tf = getRoomTransform();
+      const bnd = boardBounds();
+      if (tf) {
+        ctx.save();
+        ctx.translate(tf.offsetX, tf.offsetY);
+        ctx.scale(tf.scale, tf.scale);
       }
 
       // 1. Mist Zone Obstacles
-      for (const d of state.darkStars) {
+      for (const d of state.darkStars || []) {
         const g = ctx.createRadialGradient(d.x, d.y, 2, d.x, d.y, d.r);
         if (isNight) {
           g.addColorStop(0, 'rgba(130, 138, 168, 0.22)');
@@ -1492,7 +1607,7 @@
 
         ctx.save();
         ctx.setLineDash([3, 4]);
-        ctx.strokeStyle = isNight ? 'rgba(154, 160, 174, 0.38)' : 'rgba(120, 114, 106, 0.4)';
+        ctx.strokeStyle = isNight ? 'rgba(244, 232, 193, 0.34)' : 'rgba(120, 114, 106, 0.4)';
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.arc(d.x, d.y, d.r * 0.86, now * 0.00035, now * 0.00035 + Math.PI * 2);
@@ -1500,29 +1615,41 @@
         ctx.restore();
       }
 
-      // 2. Claimed Triangles (Mineral Wash)
-      for (const t of state.triangles) {
+      // 2. Claimed Triangles (Watercolor Wash + Pooling Edge + Assimilation Flip)
+      for (let tIdx = 0; tIdx < state.triangles.length; tIdx++) {
+        const t = state.triangles[tIdx];
         const A = state.stars[t.a], B = state.stars[t.b], C = state.stars[t.c];
-        const age = Math.min(1, (now - t.createdAt) / 420);
-        const ease = 1 - Math.pow(1 - age, 3);
-        const col = getSeatRgb(t.owner);
+        if (!A || !B || !C) continue;
+        const cx = t.cx != null ? t.cx : (A.x + B.x + C.x) / 3;
+        const cy = t.cy != null ? t.cy : (A.y + B.y + C.y) / 3;
+        const seed = (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53;
 
-        const grad = ctx.createRadialGradient(t.cx, t.cy, 2, t.cx, t.cy, 95);
-        grad.addColorStop(0, `rgba(${col}, ${(isNight ? 0.30 : 0.24) * ease})`);
-        grad.addColorStop(1, `rgba(${col}, ${(isNight ? 0.11 : 0.09) * ease})`);
-
-        ctx.beginPath();
-        ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.lineTo(C.x, C.y);
-        ctx.closePath();
-        ctx.fillStyle = grad;
-        ctx.fill();
+        let alphaScale = 1;
+        if (t.flippedAt && now - t.flippedAt < 500) {
+          const dt = now - t.flippedAt;
+          if (dt < 200) {
+            const oldRgb = getSeatRgb(t.prevOwner || t.owner);
+            alphaScale = 1 - 0.35 * (dt / 200);
+            Renderer.drawWatercolorTriangle(ctx, A, B, C, oldRgb, alphaScale, isNight, seed);
+          } else {
+            const oldRgb = getSeatRgb(t.prevOwner || t.owner);
+            const flipP = (dt - 200) / 300;
+            Renderer.drawWatercolorTriangle(ctx, A, B, C, oldRgb, Math.max(0.05, 0.55 * (1 - flipP)), isNight, seed);
+            Renderer.drawWatercolorTriangle(ctx, A, B, C, getSeatRgb(t.owner), flipP, isNight, seed);
+          }
+        } else {
+          const created = t.createdAt || 0;
+          const formP = created === 0 ? 1 : Math.max(0, Math.min(1, (now - (created + 100)) / 320));
+          alphaScale = formP;
+          Renderer.drawWatercolorTriangle(ctx, A, B, C, getSeatRgb(t.owner), formP, isNight, seed);
+        }
 
         if (t.points === 2) {
-          ctx.fillStyle = `rgba(${col}, ${0.82 * ease})`;
-          ctx.font = '500 10.5px "Avenir Next", sans-serif';
+          ctx.fillStyle = `rgba(${getSeatRgb(t.owner)}, ${0.84 * Math.max(0.2, alphaScale)})`;
+          ctx.font = '600 10.5px "PingFang SC", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText('II', t.cx, t.cy);
+          ctx.fillText('II', cx, cy);
         }
       }
 
@@ -1530,56 +1657,54 @@
       if (canAct() && state.guidePair && state.selectedStar === null) {
         const [ga, gb] = state.guidePair;
         const A = state.stars[ga], B = state.stars[gb];
-        const alpha = 0.32 + 0.26 * Math.sin(now * 0.0045);
-        ctx.save();
-        ctx.setLineDash([5, 5]);
-        ctx.strokeStyle = `rgba(${cP1}, ${alpha})`;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(A.x, A.y, 12 + 1.5 * Math.sin(now * 0.005), 0, Math.PI * 2);
-        ctx.arc(B.x, B.y, 12 + 1.5 * Math.sin(now * 0.005), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        if (A && B) {
+          const alpha = 0.36 + 0.26 * Math.sin(now * 0.0045);
+          ctx.save();
+          ctx.setLineDash([5, 5]);
+          ctx.strokeStyle = `rgba(${cP1}, ${alpha})`;
+          ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(A.x, A.y, 13 + 1.5 * Math.sin(now * 0.005), 0, Math.PI * 2);
+          ctx.arc(B.x, B.y, 13 + 1.5 * Math.sin(now * 0.005), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
       // 4. Ripples
       state.ripples = state.ripples.filter(r => now - r.born < 850);
       for (const r of state.ripples) {
         const p = (now - r.born) / 850;
-        ctx.strokeStyle = `rgba(${r.color}, ${(1 - p) * 0.45})`;
-        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = `rgba(${r.color}, ${(1 - p) * 0.42})`;
+        ctx.lineWidth = 1.25;
         ctx.beginPath();
-        ctx.arc(r.x, r.y, 7 + p * 40, 0, Math.PI * 2);
+        ctx.arc(r.x, r.y, 7 + p * 36, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // 5. Drawn Edges (Crisp Drafting Lines)
+      // 5. Drawn Edges (Hand-Drawn Pencil Lines with 180ms Growth)
       for (const e of state.edges) {
         const A = state.stars[e.a], B = state.stars[e.b];
+        if (!A || !B) continue;
         const col = getSeatRgb(e.owner);
-        ctx.save();
-        ctx.strokeStyle = `rgba(${col}, 0.88)`;
-        ctx.lineWidth = 1.9;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y);
-        ctx.stroke();
-        ctx.restore();
+        const edgeP = e.born ? Math.min(1, (now - e.born) / 180) : 1;
+        const seed = (e.a + 1) * 31 + (e.b + 1) * 17;
+        Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, 0.88)`, edgeP, seed, 2.2);
       }
 
       // 6. Active Drag / Selection Preview
-      if (canAct() && state.selectedStar !== null) {
+      if (canAct() && state.selectedStar !== null && state.stars[state.selectedStar]) {
         const src = state.stars[state.selectedStar];
         const col = getSeatRgb(state.turn);
 
         for (let j = 0; j < state.stars.length; j++) {
-          if (j !== state.selectedStar && isValidEdge(state.selectedStar, j)) {
+          if (j !== state.selectedStar && isEdgeAllowed(state.selectedStar, j)) {
             const st = state.stars[j];
-            ctx.strokeStyle = `rgba(${col}, 0.45)`;
-            ctx.lineWidth = 1.25;
+            ctx.strokeStyle = `rgba(${col}, 0.48)`;
+            ctx.lineWidth = 1.3;
             ctx.beginPath();
             ctx.arc(st.x, st.y, 14.5 + 1.4 * Math.sin(now * 0.005), 0, Math.PI * 2);
             ctx.stroke();
@@ -1589,25 +1714,24 @@
         if (state.pointer.dragging || state.pointer.hoverStar !== null) {
           const hv = state.pointer.hoverStar;
           let tx = state.pointer.x, ty = state.pointer.y, ok = false;
-          if (hv !== null && hv !== state.selectedStar) {
+          if (hv !== null && hv !== state.selectedStar && state.stars[hv]) {
             tx = state.stars[hv].x; ty = state.stars[hv].y;
-            ok = isValidEdge(state.selectedStar, hv);
+            ok = isEdgeAllowed(state.selectedStar, hv);
           }
-          ctx.save();
-          ctx.beginPath();
-          ctx.moveTo(src.x, src.y); ctx.lineTo(tx, ty);
           if (ok) {
-            ctx.strokeStyle = `rgba(${col}, 0.92)`;
-            ctx.lineWidth = 2.1;
+            Renderer.drawPencilLine(ctx, src, { x: tx, y: ty }, `rgba(${col}, 0.92)`, 1, 77, 2.2);
           } else {
+            ctx.save();
             ctx.setLineDash([4, 4]);
             ctx.strokeStyle = hv !== null && hv !== state.selectedStar
-              ? 'rgba(195, 78, 68, 0.55)'
-              : `rgba(${col}, 0.38)`;
-            ctx.lineWidth = 1.3;
+              ? 'rgba(217, 125, 100, 0.65)'
+              : `rgba(${col}, 0.42)`;
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(src.x, src.y); ctx.lineTo(tx, ty);
+            ctx.stroke();
+            ctx.restore();
           }
-          ctx.stroke();
-          ctx.restore();
         }
       }
 
@@ -1616,10 +1740,11 @@
         const b = cancelBubblePos();
         if (b) {
           ctx.save();
-          ctx.fillStyle = isNight ? 'rgba(40,48,66,0.92)' : 'rgba(255,253,248,0.95)';
-          ctx.strokeStyle = isNight ? '#9aa6bd' : '#8a7f70';
-          ctx.lineWidth = 1.2;
+          ctx.fillStyle = isNight ? 'rgba(35, 45, 59, 0.95)' : 'rgba(253, 253, 251, 0.96)';
+          ctx.strokeStyle = isNight ? '#EAC574' : '#8C827A';
+          ctx.lineWidth = 1.4;
           ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(b.x - 4, b.y - 4); ctx.lineTo(b.x + 4, b.y + 4);
           ctx.moveTo(b.x + 4, b.y - 4); ctx.lineTo(b.x - 4, b.y + 4);
@@ -1629,74 +1754,88 @@
       }
 
       // 7. Stars (Cozy Chubby Stars & Special Nodes)
-      const paperBg = isNight ? '#192030' : '#fffaf0';
+      if (state.shakeStar && now - state.shakeStar.born >= 200) {
+        state.shakeStar = null;
+      }
+      const shakeSeq = [4, -4, 2, -2, 0];
+      const paperBg = pal.paperBg;
       const starScale = state.stars.length >= 18 ? 0.88 : 1.0;
+      const canFilterInvalid = canAct() && state.selectedStar !== null;
+
       for (const s of state.stars) {
         const sel = state.selectedStar === s.id;
-        const br = 0.9 + 0.1 * Math.sin(now * 0.0028 + s.phase);
+        const br = 0.9 + 0.1 * Math.sin(now * 0.0028 + (s.phase || 0));
         const isSpecial = s.golden || s.pulsar || s.void || s.twin || s.burst;
-        ctx.save();
 
+        let shakeDx = 0;
+        if (state.shakeStar && state.shakeStar.id === s.id) {
+          const dtShake = Math.max(0, now - state.shakeStar.born);
+          const idxShake = Math.min(shakeSeq.length - 1, Math.floor(dtShake / 40));
+          shakeDx = shakeSeq[idxShake];
+        }
+        const sx = s.x + shakeDx;
+        const sy = s.y;
+
+        ctx.save();
         // Clean paper knockout collar so edges never muddily collide into star centers
         ctx.fillStyle = paperBg;
         ctx.beginPath();
-        ctx.arc(s.x, s.y, (isSpecial ? 8.5 : 8.0) * starScale, 0, Math.PI * 2);
+        ctx.arc(sx, sy, (isSpecial ? 8.5 : 8.0) * starScale, 0, Math.PI * 2);
         ctx.fill();
 
         if (s.golden) {
-          const goldHex = isNight ? '#dfb060' : '#c5913a';
+          const goldHex = pal.goldAccent;
           const arm = (sel ? 12.0 : 10.0) * starScale * br;
           ctx.strokeStyle = goldHex;
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
-          ctx.moveTo(s.x - arm, s.y); ctx.lineTo(s.x + arm, s.y);
-          ctx.moveTo(s.x, s.y - arm); ctx.lineTo(s.x, s.y + arm);
+          ctx.moveTo(sx - arm, sy); ctx.lineTo(sx + arm, sy);
+          ctx.moveTo(sx, sy - arm); ctx.lineTo(sx, sy + arm);
           ctx.stroke();
-
           ctx.fillStyle = goldHex;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, (sel ? 5.0 : 4.2) * starScale, 0, Math.PI * 2);
+          ctx.arc(sx, sy, (sel ? 5.0 : 4.2) * starScale, 0, Math.PI * 2);
           ctx.fill();
         } else if (s.pulsar) {
           const pColor = s.pulsarUsed
-            ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
-            : (isNight ? '#7da6d8' : '#52759c');
+            ? (isNight ? 'rgba(154,165,180,0.45)' : 'rgba(140,130,122,0.5)')
+            : (isNight ? '#93BED6' : '#658FAE');
           ctx.fillStyle = pColor;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, (sel ? 4.8 : 4.0) * starScale, 0, Math.PI * 2);
+          ctx.arc(sx, sy, (sel ? 4.8 : 4.0) * starScale, 0, Math.PI * 2);
           ctx.fill();
           if (!s.pulsarUsed) {
             ctx.strokeStyle = pColor;
-            ctx.lineWidth = 1.2;
+            ctx.lineWidth = 1.25;
             ctx.beginPath();
-            ctx.arc(s.x, s.y, 8.4 * starScale * br, 0, Math.PI * 2);
+            ctx.arc(sx, sy, 8.4 * starScale * br, 0, Math.PI * 2);
             ctx.stroke();
           }
         } else if (s.void) {
-          const vCol = isNight ? '#b388eb' : '#5b3a82';
-          ctx.fillStyle = isNight ? '#1b1128' : '#2a183b';
+          const vCol = isNight ? '#B0A2BF' : '#7B6791';
+          ctx.fillStyle = isNight ? '#28223A' : '#433554';
           ctx.beginPath();
-          ctx.arc(s.x, s.y, (sel ? 5.5 : 4.6) * starScale, 0, Math.PI * 2);
+          ctx.arc(sx, sy, (sel ? 5.5 : 4.6) * starScale, 0, Math.PI * 2);
           ctx.fill();
           ctx.save();
           ctx.setLineDash([2.5, 3]);
           ctx.strokeStyle = vCol;
           ctx.lineWidth = 1.3;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, 9.2 * starScale * br, now * 0.0022, now * 0.0022 + Math.PI * 2);
+          ctx.arc(sx, sy, 9.2 * starScale * br, now * 0.0022, now * 0.0022 + Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         } else if (s.twin) {
           const tCol = s.twinUsed
-            ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
-            : (isNight ? '#f0a6ca' : '#b85d8e');
+            ? (isNight ? 'rgba(154,165,180,0.45)' : 'rgba(140,130,122,0.5)')
+            : (isNight ? '#E6A0B8' : '#C46C8C');
           const r = (sel ? 6.2 : 5.2) * starScale;
           ctx.fillStyle = tCol;
           ctx.beginPath();
-          ctx.moveTo(s.x, s.y - r);
-          ctx.lineTo(s.x + r, s.y);
-          ctx.lineTo(s.x, s.y + r);
-          ctx.lineTo(s.x - r, s.y);
+          ctx.moveTo(sx, sy - r);
+          ctx.lineTo(sx + r, sy);
+          ctx.lineTo(sx, sy + r);
+          ctx.lineTo(sx - r, sy);
           ctx.closePath();
           ctx.fill();
           if (!s.twinUsed) {
@@ -1704,33 +1843,50 @@
             ctx.strokeStyle = tCol;
             ctx.lineWidth = 1.15;
             ctx.beginPath();
-            ctx.moveTo(s.x, s.y - ro);
-            ctx.lineTo(s.x + ro, s.y);
-            ctx.lineTo(s.x, s.y + ro);
-            ctx.lineTo(s.x - ro, s.y);
+            ctx.moveTo(sx, sy - ro);
+            ctx.lineTo(sx + ro, sy);
+            ctx.lineTo(sx, sy + ro);
+            ctx.lineTo(sx - ro, sy);
             ctx.closePath();
             ctx.stroke();
           }
         } else if (s.burst) {
           const bCol = s.burstUsed
-            ? (isNight ? 'rgba(154,160,174,0.55)' : 'rgba(140,136,128,0.55)')
-            : (isNight ? '#f29e6d' : '#c95f2b');
+            ? (isNight ? 'rgba(154,165,180,0.45)' : 'rgba(140,130,122,0.5)')
+            : (isNight ? '#E68E77' : '#D97D64');
           ctx.strokeStyle = bCol;
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = 1.35;
           const arm = (sel ? 11.2 : 9.4) * starScale * br;
           const dArm = arm * 0.68;
           ctx.beginPath();
-          ctx.moveTo(s.x - arm, s.y); ctx.lineTo(s.x + arm, s.y);
-          ctx.moveTo(s.x, s.y - arm); ctx.lineTo(s.x, s.y + arm);
-          ctx.moveTo(s.x - dArm, s.y - dArm); ctx.lineTo(s.x + dArm, s.y + dArm);
-          ctx.moveTo(s.x - dArm, s.y + dArm); ctx.lineTo(s.x + dArm, s.y - dArm);
+          ctx.moveTo(sx - arm, sy); ctx.lineTo(sx + arm, sy);
+          ctx.moveTo(sx, sy - arm); ctx.lineTo(sx, sy + arm);
+          ctx.moveTo(sx - dArm, sy - dArm); ctx.lineTo(sx + dArm, sy + dArm);
+          ctx.moveTo(sx - dArm, sy + dArm); ctx.lineTo(sx + dArm, sy - dArm);
           ctx.stroke();
           ctx.fillStyle = bCol;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, (sel ? 4.6 : 3.8) * starScale, 0, Math.PI * 2);
+          ctx.arc(sx, sy, (sel ? 4.6 : 3.8) * starScale, 0, Math.PI * 2);
           ctx.fill();
         } else {
-          drawChubbyStar(ctx, s.x, s.y, (sel ? 12.2 : 10.2) * starScale * (0.97 + 0.03 * br), sel, isNight, now + s.phase * 1000);
+          const activeMood = getStarMood(s.id, now);
+          let mood = 'idle';
+          let bounceT = 0;
+          if (sel) {
+            mood = 'awake';
+          } else if (activeMood) {
+            mood = activeMood.mood;
+            bounceT = (now - activeMood.startAt) / Math.max(1, activeMood.until - activeMood.startAt);
+          } else if (canFilterInvalid && !isEdgeAllowed(state.selectedStar, s.id)) {
+            mood = 'dim';
+          }
+          Renderer.drawChubbyStar(ctx, sx, sy, (sel ? 10.6 : 10.2) * starScale, {
+            mood,
+            isNight,
+            t: now,
+            phase: s.phase || 0,
+            bounceT
+          });
         }
 
         if (sel) {
@@ -1738,24 +1894,76 @@
           ctx.strokeStyle = `rgba(${col}, 0.9)`;
           ctx.lineWidth = 1.5;
           ctx.beginPath();
-          ctx.arc(s.x, s.y, 16.5 * starScale, 0, Math.PI * 2);
+          ctx.arc(sx, sy, 16.5 * starScale, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.restore();
       }
 
-      // 8. Floating Score Popups
+      // 8. Soft Floating Golden Sparkles (on triangle / assimilation)
+      state.sparkles = (state.sparkles || []).filter(sp => now - sp.born < sp.life);
+      for (const sp of state.sparkles) {
+        const p = (now - sp.born) / sp.life;
+        const x = sp.x + sp.vx * p;
+        const y = sp.y + sp.vy * p + 15 * p * p;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - p);
+        ctx.fillStyle = pal.goldAccent;
+        ctx.beginPath();
+        ctx.arc(x, y, sp.r * (1 - 0.35 * p), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 9. Gentle Question Bubbles (on invalid edge tap)
+      state.bubbles = (state.bubbles || []).filter(b => now - b.born < b.life);
+      for (const b of state.bubbles) {
+        const p = (now - b.born) / b.life;
+        const alpha = p < 0.15 ? p / 0.15 : (p > 0.78 ? (1 - p) / 0.22 : 1);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.font = '500 11.5px "PingFang SC", sans-serif';
+        const tw = ctx.measureText(b.text).width;
+        const bw = tw + 18;
+        const bh = 24;
+        const bx = Math.min(bnd.w - bw * 0.5 - 8, Math.max(bw * 0.5 + 8, b.x));
+        const by = Math.max(20, b.y - p * 6);
+        const rx = bx - bw * 0.5;
+        const ry = by - bh * 0.5;
+
+        ctx.fillStyle = isNight ? 'rgba(35, 45, 59, 0.96)' : 'rgba(253, 253, 251, 0.96)';
+        ctx.strokeStyle = isNight ? 'rgba(234, 197, 116, 0.5)' : 'rgba(140, 130, 122, 0.35)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(rx, ry, bw, bh, 12);
+        } else {
+          ctx.rect(rx, ry, bw, bh);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = isNight ? '#F4E8C1' : '#4A443F';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(b.text, bx, by + 0.5);
+        ctx.restore();
+      }
+
+      // 10. Floating Score Popups
       state.popups = state.popups.filter(p => now - p.born < 900);
       for (const p of state.popups) {
         const t = (now - p.born) / 900;
         ctx.save();
         ctx.globalAlpha = 1 - t;
         ctx.fillStyle = p.color;
-        ctx.font = '500 15px "Avenir Next", sans-serif';
+        ctx.font = '600 15px "PingFang SC", "Avenir Next", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(p.text, p.x, p.y - 10 - t * 24);
         ctx.restore();
       }
+
+      if (tf) ctx.restore();
     }
   }
 
@@ -2079,20 +2287,91 @@
       dom.lobbyOverlay.classList.add('hidden');
       dom.homeScreen.classList.add('hidden');
       dom.gameScreen.classList.remove('hidden');
-      resizeAll();
       state.screen = 'game';
       state.mode = 'room';
       state.mySeat = lobbyState.mySeat;
+      resizeAll();
 
       const m = snap.match;
       if (m) {
+        const now = performance.now();
         const prevEdges = lobbyState.lastEdgeCount;
         const prevTris = lobbyState.lastTriCount;
+        const matchKey = `${snap.code}:${m.seed || ''}:${(m.stars || []).length}:${m.playerCount}`;
+        const rawEdges = m.edges || [];
+        const rawTris = m.triangles || [];
+        const isFreshMatch = !lobbyState.roomMatchKey || lobbyState.roomMatchKey !== matchKey || rawEdges.length < prevEdges;
+
+        const prevEdgeBorn = new Map();
+        const prevTriMap = new Map();
+        if (isFreshMatch) {
+          lobbyState.roomMatchKey = matchKey;
+          lobbyState.endedStamped = false;
+          state.selectedStar = null;
+          state.sparkles = [];
+          state.starMoods = {};
+          state.shakeStar = null;
+          state.bubbles = [];
+          state.popups = [];
+          state.ripples = [];
+        } else {
+          for (const e of state.edges || []) {
+            prevEdgeBorn.set(`${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`, e.born || 0);
+          }
+          for (const t of state.triangles || []) {
+            prevTriMap.set(`${t.a}-${t.b}-${t.c}`, t);
+          }
+        }
+
+        let newEdgeCount = 0;
+        const nextEdges = rawEdges.map((e) => {
+          const k = `${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`;
+          const had = prevEdgeBorn.has(k);
+          if (!had && !isFreshMatch) newEdgeCount++;
+          const born = had ? prevEdgeBorn.get(k) : (isFreshMatch ? 0 : now);
+          return Object.assign({}, e, { born });
+        });
+
+        let newTriCount = 0;
+        let assimilatedCount = 0;
+        const nextTris = rawTris.map((t) => {
+          const k = `${t.a}-${t.b}-${t.c}`;
+          const oldT = prevTriMap.get(k);
+          if (oldT) {
+            if (oldT.owner !== t.owner) {
+              assimilatedCount++;
+              setStarMood(t.a, 'sad', 200, 0); setStarMood(t.a, 'happy', 300, 200);
+              setStarMood(t.b, 'sad', 200, 0); setStarMood(t.b, 'happy', 300, 200);
+              setStarMood(t.c, 'sad', 200, 0); setStarMood(t.c, 'happy', 300, 200);
+              if (t.cx != null && t.cy != null) spawnSparkles(t.cx, t.cy, 6);
+              return Object.assign({}, t, {
+                createdAt: oldT.createdAt != null ? oldT.createdAt : 0,
+                prevOwner: oldT.owner,
+                flippedAt: now
+              });
+            }
+            return Object.assign({}, t, {
+              createdAt: oldT.createdAt != null ? oldT.createdAt : 0,
+              prevOwner: oldT.prevOwner,
+              flippedAt: oldT.flippedAt
+            });
+          }
+          if (!isFreshMatch) {
+            newTriCount++;
+            setStarMood(t.a, 'happy', 320, 0);
+            setStarMood(t.b, 'happy', 320, 0);
+            setStarMood(t.c, 'happy', 320, 0);
+            if (t.cx != null && t.cy != null) spawnSparkles(t.cx, t.cy, 6);
+          }
+          return Object.assign({}, t, { createdAt: isFreshMatch ? 0 : now });
+        });
+
         Object.assign(state, {
           playerCount: m.playerCount,
-          stars: m.stars,
-          edges: (m.edges || []).map((e) => (e && e.born != null ? e : Object.assign({ born: 0 }, e))),
-          triangles: (m.triangles || []).map((t) => (t && t.born != null ? t : Object.assign({ born: 0 }, t))),
+          stars: (m.stars || []).map((s, idx) => Object.assign({ id: idx, phase: idx * 1.1 }, s)),
+          darkStars: m.darkStars || [],
+          edges: nextEdges,
+          triangles: nextTris,
           scores: m.scores,
           turn: m.turn,
           phase: m.phase,
@@ -2103,11 +2382,20 @@
           bankedSteps: m.bankedSteps,
           mist: m.mist,
           totalPossibleTris: m.totalPossibleTris,
+          totalTargetTris: m.totalPossibleTris || state.totalTargetTris,
           hitRadius: m.hitRadius,
           gameOver: m.gameOver
         });
-        if (state.edges.length > prevEdges) sfx.select();
-        if (state.triangles.length > prevTris) sfx.tone(587.33, 0.35, 'triangle', 0.08);
+
+        if (assimilatedCount > 0) {
+          sfx.assimilate();
+          haptic('light');
+        } else if (newTriCount > 0) {
+          sfx.claim(newTriCount, false);
+          haptic(newTriCount >= 2 ? 'medium' : 'light');
+        } else if (newEdgeCount > 0 || state.edges.length > prevEdges) {
+          sfx.line();
+        }
         lobbyState.lastEdgeCount = state.edges.length;
         lobbyState.lastTriCount = state.triangles.length;
       }
@@ -2125,11 +2413,21 @@
       dom.orbLabel.textContent = isMyTurn
         ? (state.phase === 'roll' ? '摇出步数' : `还剩 ${state.movesLeft} 步`)
         : `等待 P${state.turn}`;
-      dom.coachBar.textContent = isMyTurn
-        ? (state.phase === 'roll' ? '轮到你了，轻触下方骰子' : `拖拽连接两颗星（剩 ${state.movesLeft} 步）`)
-        : `等待 P${state.turn} 行动中…`;
+      if (!isMyTurn) {
+        dom.coachBar.textContent = `等待 P${state.turn} 行动中…`;
+      } else if (state.phase === 'roll') {
+        dom.coachBar.textContent = '轮到你了，轻触下方骰子';
+      } else {
+        dom.coachBar.textContent = state.selectedStar !== null
+          ? `点选带圆环的星点连线，点空白处或 × 取消（剩 ${state.movesLeft} 步）`
+          : `轻触或拖拽两颗星连线（剩 ${state.movesLeft} 步）`;
+      }
 
       if (snap.status === 'ended' && m && m.standings) {
+        if (!lobbyState.endedStamped) {
+          lobbyState.endedStamped = true;
+          sfx.stamp();
+        }
         dom.resultOverlay.classList.remove('hidden');
         dom.resScoreRow.classList.add('hidden');
         dom.resRankList.classList.remove('hidden');
@@ -2233,50 +2531,13 @@
     });
   }
 
-  // Intercept orb & canvas actions in room mode (capture phase so we don't mutate local state)
+  // Intercept orb actions in room mode (capture phase so we don't mutate local state)
   dom.btnOrb.addEventListener('click', (e) => {
     if (state.mode !== 'room') return;
     e.stopImmediatePropagation();
     if (state.turn === state.mySeat && state.phase === 'roll' && roomClient && lobbyState.room) {
       roomClient.send({ type: 'match_action', code: lobbyState.room.code, action: { type: 'roll' } });
     }
-  }, true);
-
-  let roomDragStartIdx = -1;
-  gameCanvas.addEventListener('pointerdown', (e) => {
-    if (state.mode !== 'room') return;
-    e.stopImmediatePropagation();
-    if (state.turn !== state.mySeat || state.phase !== 'draw') return;
-    const rect = gameCanvas.getBoundingClientRect();
-    const tf = Engine.computeViewportTransform(state.w, state.h);
-    const pt = Engine.screenToLogical(e.clientX - rect.left, e.clientY - rect.top, tf);
-    let best = -1, bestD = state.hitRadius || 24;
-    state.stars.forEach((s, i) => {
-      const d = Math.hypot(s.x - pt.x, s.y - pt.y);
-      if (d <= bestD) { bestD = d; best = i; }
-    });
-    roomDragStartIdx = best;
-  }, true);
-
-  gameCanvas.addEventListener('pointerup', (e) => {
-    if (state.mode !== 'room') return;
-    e.stopImmediatePropagation();
-    if (roomDragStartIdx < 0 || state.turn !== state.mySeat || state.phase !== 'draw') {
-      roomDragStartIdx = -1;
-      return;
-    }
-    const rect = gameCanvas.getBoundingClientRect();
-    const tf = Engine.computeViewportTransform(state.w, state.h);
-    const pt = Engine.screenToLogical(e.clientX - rect.left, e.clientY - rect.top, tf);
-    let best = -1, bestD = state.hitRadius || 24;
-    state.stars.forEach((s, i) => {
-      const d = Math.hypot(s.x - pt.x, s.y - pt.y);
-      if (d <= bestD) { bestD = d; best = i; }
-    });
-    if (best >= 0 && best !== roomDragStartIdx && roomClient && lobbyState.room) {
-      roomClient.send({ type: 'match_action', code: lobbyState.room.code, action: { type: 'edge', a: roomDragStartIdx, b: best } });
-    }
-    roomDragStartIdx = -1;
   }, true);
 
   window.__tsDebug = { getState: () => state };
