@@ -20,7 +20,7 @@ npm run build:wx
 
 1. 打开「微信开发者工具」→ 选择 **导入项目**。
 2. 项目目录选择本仓库下的 `wx-minigame/`。
-3. 填写你在微信公众平台申请的小游戏 `AppID`（本地体验可临时使用测试号或 `wx-minigame/project.config.json` 中预设的 `touristappid`）。
+3. `wx-minigame/project.config.json` 已预设小游戏 AppID `wxac127ac896ffd930`（注意：`WX_APPSECRET` 仅可在后端服务器环境变量中配置，切勿提交到仓库代码）。
 4. 开发联调时如需跳过域名校验，可在工具右上角「详情 → 本地设置」勾选 **不校验合法域名**；正式上线前必须配置微信公众平台 request 合法域名为标准 **HTTPS 443 端口** 域名（例如通过 Nginx / Caddy 反代 `server.js`，微信不允许非 443 端口如 `:8443`）。
 
 ---
