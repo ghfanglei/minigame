@@ -1,0 +1,102 @@
+name: Deploy to Lightsail
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-lightsail
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy and restart thirdstar on Lightsail
+        shell: bash
+        env:
+          LIGHTSAIL_SSH_KEY: ${{ secrets.LIGHTSAIL_SSH_KEY }}
+          LIGHTSAIL_HOST: ${{ secrets.LIGHTSAIL_HOST }}
+          LIGHTSAIL_USER: ${{ secrets.LIGHTSAIL_USER }}
+          LIGHTSAIL_PORT: ${{ secrets.LIGHTSAIL_PORT }}
+          LIGHTSAIL_APP_DIR: ${{ secrets.LIGHTSAIL_APP_DIR }}
+          LIGHTSAIL_SERVICE: ${{ secrets.LIGHTSAIL_SERVICE }}
+          WX_APPID: ${{ secrets.WX_APPID }}
+          WX_APPSECRET: ${{ secrets.WX_APPSECRET }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${LIGHTSAIL_SSH_KEY}" ]; then
+            echo "::notice::LIGHTSAIL_SSH_KEY secret is not configured; skipping Lightsail deployment. Add LIGHTSAIL_SSH_KEY in Repository Settings -> Secrets and variables -> Actions, then run this workflow."
+            exit 0
+          fi
+
+          HOST="${LIGHTSAIL_HOST:-175.41.228.193}"
+          USER="${LIGHTSAIL_USER:-ubuntu}"
+          PORT="${LIGHTSAIL_PORT:-22}"
+          SVC="${LIGHTSAIL_SERVICE:-thirdstar}"
+          APPID="${WX_APPID:-wxac127ac896ffd930}"
+
+          if [[ ! "$SVC" =~ ^[a-zA-Z0-9_.@-]+$ ]]; then
+            echo "Invalid service name: $SVC" >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$LIGHTSAIL_SSH_KEY" | tr -d '\r' > ~/.ssh/lightsail_key
+
+          SSH_OPTS=(
+            -i ~/.ssh/lightsail_key
+            -p "$PORT"
+            -o BatchMode=yes
+            -o ConnectTimeout=15
+            -o StrictHostKeyChecking=accept-new
+          )
+
+          if [ -n "${WX_APPSECRET}" ]; then
+            printf '[Service]\nEnvironment="WX_APPID=%s"\nEnvironment="WX_APPSECRET=%s"\n' "$APPID" "$WX_APPSECRET" \
+              | ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" \
+                "sudo mkdir -p /etc/systemd/system/${SVC}.service.d && sudo tee /etc/systemd/system/${SVC}.service.d/wx.conf >/dev/null && sudo chmod 600 /etc/systemd/system/${SVC}.service.d/wx.conf"
+          fi
+
+          ssh "${SSH_OPTS[@]}" "${USER}@${HOST}" bash -s -- "$SVC" "${LIGHTSAIL_APP_DIR}" <<'REMOTE'
+          set -euo pipefail
+          SVC="$1"
+          APP_DIR="${2:-}"
+
+          if [ -z "$APP_DIR" ]; then
+            APP_DIR="$(systemctl show "$SVC" -p WorkingDirectory --value 2>/dev/null || true)"
+          fi
+          if [ -z "$APP_DIR" ] || [ ! -d "$APP_DIR/.git" ]; then
+            for cand in "$HOME/minigame" "$HOME/ghfanglei/minigame" "/opt/minigame" "/var/www/minigame"; do
+              if [ -d "$cand/.git" ]; then
+                APP_DIR="$cand"
+                break
+              fi
+            done
+          fi
+          if [ -z "$APP_DIR" ] || [ ! -d "$APP_DIR/.git" ]; then
+            echo "Could not locate git repository for $SVC; set LIGHTSAIL_APP_DIR secret." >&2
+            exit 1
+          fi
+
+          echo "Deploying $SVC in $APP_DIR"
+          cd "$APP_DIR"
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+          sudo systemctl daemon-reload
+          sudo systemctl restart "$SVC"
+          sleep 2
+          sudo systemctl is-active --quiet "$SVC"
+          curl -sf "http://127.0.0.1:8173/api/leaderboard?type=daily" >/dev/null
+          echo "Deploy verified: $SVC active and /api/leaderboard responding."
+          REMOTE
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/lightsail_key
