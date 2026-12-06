@@ -7,6 +7,8 @@ const crypto = require('node:crypto');
 const os = require('node:os');
 
 const { RoomManager, DailyLeaderboard } = require('./room-core.js');
+const { SqliteGameRepo } = require('./server/repo/sqlite-repo.js');
+const { handleGameApiRequest } = require('./server/routes/game-api.js');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -100,9 +102,16 @@ function createAppServer(opts = {}) {
   const leaderboardFile = path.resolve(
     opts.leaderboardFile || path.join(rootDir, '.data', 'daily-leaderboard.json')
   );
+  const dbFile = path.resolve(
+    opts.dbFile ||
+    (opts.leaderboardFile
+      ? `${leaderboardFile}.sqlite`
+      : path.join(rootDir, '.data', 'thirdstar.db'))
+  );
   const tickIntervalMs = typeof opts.tickIntervalMs === 'number' ? opts.tickIntervalMs : 200;
 
   const leaderboard = loadLeaderboard(leaderboardFile);
+  const sqliteRepo = new SqliteGameRepo(dbFile);
   const roomManager = new RoomManager();
 
   // Track active WebSocket connections
@@ -267,6 +276,10 @@ function createAppServer(opts = {}) {
       return;
     }
 
+    if (handleGameApiRequest(req, res, reqUrl, pathname, { sqliteRepo, readJsonBody })) {
+      return;
+    }
+
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405);
       res.end('Method Not Allowed');
@@ -423,8 +436,16 @@ function createAppServer(opts = {}) {
   }, tickIntervalMs);
   if (tickTimer.unref) tickTimer.unref();
 
+  const expireTimer = setInterval(() => {
+    try {
+      sqliteRepo.scores.settleExpiredRuns(24);
+    } catch (_) {}
+  }, 600000);
+  if (expireTimer.unref) expireTimer.unref();
+
   async function close() {
     clearInterval(tickTimer);
+    clearInterval(expireTimer);
     for (const sock of clients) {
       try {
         sock.destroy();
@@ -436,9 +457,10 @@ function createAppServer(opts = {}) {
       server.closeAllConnections();
     }
     await new Promise((resolve) => server.close(() => resolve()));
+    sqliteRepo.close();
   }
 
-  return { server, roomManager, leaderboard, close };
+  return { server, roomManager, leaderboard, sqliteRepo, close };
 }
 
 if (require.main === module) {

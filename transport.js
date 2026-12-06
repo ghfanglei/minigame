@@ -341,11 +341,207 @@
     return { connect, send, getMode, close };
   }
 
+  // --- Stage B Commercial Loop API Client (with static offline fallback) ---
+  const LOCAL_PROFILE_KEY = 'third_star_local_profile_v2';
+  const LOCAL_STREAK_KEY = 'third_star_local_streak_v2';
+
+  function loadLocalState(key, fallback) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(key);
+        if (raw) return JSON.parse(raw);
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  function saveLocalState(key, val) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(key, JSON.stringify(val));
+      }
+    } catch (_) {}
+  }
+
+  async function apiRequest(url, method = 'GET', body = null) {
+    try {
+      const res = await fetch(url, {
+        method,
+        headers: body ? { 'Content-Type': 'application/json' } : undefined,
+        body: body ? JSON.stringify(body) : undefined
+      });
+      const data = await res.json().catch(() => ({}));
+      return { networkOk: true, ok: res.ok, status: res.status, data };
+    } catch (_) {
+      return { networkOk: false, ok: false, status: 0, data: null };
+    }
+  }
+
+  async function fetchProfile(userId) {
+    const r = await apiRequest(`/api/profile?userId=${encodeURIComponent(userId)}`);
+    if (r.networkOk && r.ok) return r.data;
+    const localRun = loadLocalState(LOCAL_STREAK_KEY, null);
+    const localProf = loadLocalState(LOCAL_PROFILE_KEY, {
+      user: { userId, nickname: '星旅人' },
+      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+    });
+    return Object.assign({}, localProf, { activeRun: localRun && localRun.isActive ? localRun : null });
+  }
+
+  async function updateNickname(userId, nickname) {
+    const r = await apiRequest('/api/profile', 'POST', { userId, nickname });
+    if (r.networkOk) return r.ok ? { ok: true, user: r.data.user } : Object.assign({ ok: false }, r.data);
+    const prof = loadLocalState(LOCAL_PROFILE_KEY, { user: { userId, nickname: '星旅人' }, collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} } });
+    prof.user.nickname = String(nickname || '').trim().slice(0, 12) || '星旅人';
+    saveLocalState(LOCAL_PROFILE_KEY, prof);
+    return { ok: true, user: prof.user };
+  }
+
+  async function startStreak(opts = {}) {
+    const r = await apiRequest('/api/streak/start', 'POST', opts);
+    if (r.networkOk) return { ok: r.ok, status: r.status, data: r.data };
+    const prev = loadLocalState(LOCAL_STREAK_KEY, null);
+    if (prev && prev.isActive && !opts.restart && opts.resume) {
+      return { ok: true, status: 200, data: prev };
+    }
+    const seed = (Math.random() * 0xffffffff) >>> 0 || 1;
+    const run = {
+      runId: 'local_' + Date.now().toString(36),
+      stageNum: 1,
+      seed,
+      totalScore: 0,
+      revivedInStage: 0,
+      rerolledInStage: 0,
+      isActive: true,
+      snapshot: null
+    };
+    saveLocalState(LOCAL_STREAK_KEY, run);
+    return { ok: true, status: 200, data: run };
+  }
+
+  async function saveStreakSnapshot(payload) {
+    const r = await apiRequest('/api/streak/snapshot', 'POST', payload);
+    if (r.networkOk) return r.data;
+    const run = loadLocalState(LOCAL_STREAK_KEY, null);
+    if (run && run.runId === payload.runId) {
+      run.snapshot = payload.snapshot;
+      saveLocalState(LOCAL_STREAK_KEY, run);
+    }
+    return { ok: true };
+  }
+
+  async function rerollStreakStage(payload) {
+    const r = await apiRequest('/api/streak/reroll-stage', 'POST', payload);
+    if (r.networkOk) return { ok: r.ok, data: r.data };
+    const run = loadLocalState(LOCAL_STREAK_KEY, null);
+    const SC = root.ThirdStarStreakConfig;
+    const newSeed = SC ? SC.rollReplacementSeed(run ? run.seed : 1, run ? run.stageNum : 3) : ((Date.now() >>> 0) || 1);
+    if (run) { run.seed = newSeed; run.rerolledInStage = 1; saveLocalState(LOCAL_STREAK_KEY, run); }
+    return { ok: true, data: { ok: true, seed: newSeed } };
+  }
+
+  async function reviveStreak(payload) {
+    const r = await apiRequest('/api/streak/revive', 'POST', payload);
+    if (r.networkOk) return { ok: r.ok, data: r.data };
+    const run = loadLocalState(LOCAL_STREAK_KEY, null);
+    const newSeed = (Math.random() * 0xffffffff) >>> 0 || 1;
+    if (run) { run.seed = newSeed; run.revivedInStage = 1; run.snapshot = null; saveLocalState(LOCAL_STREAK_KEY, run); }
+    return { ok: true, data: { ok: true, seed: newSeed, stageNum: run ? run.stageNum : 1, totalScore: run ? run.totalScore : 0 } };
+  }
+
+  async function settleStreak(payload) {
+    const r = await apiRequest('/api/streak/settle', 'POST', payload);
+    if (r.networkOk) return { ok: r.ok, data: r.data };
+    const run = loadLocalState(LOCAL_STREAK_KEY, null);
+    const won = Boolean(payload._localWon);
+    const verifiedScore = Number(payload.reportedScore) || 0;
+    const nextTotal = (run ? run.totalScore : 0) + verifiedScore;
+    if (won && run) {
+      run.stageNum += 1;
+      run.seed = (Math.random() * 0xffffffff) >>> 0 || 1;
+      run.totalScore = nextTotal;
+      run.revivedInStage = 0;
+      run.rerolledInStage = 0;
+      run.snapshot = null;
+      saveLocalState(LOCAL_STREAK_KEY, run);
+      return { ok: true, data: { valid: true, won: true, verifiedScore, totalScore: nextTotal, nextStageNum: run.stageNum, nextSeed: run.seed, earnedStardust: 1 } };
+    }
+    if (!won && payload.pendingRevive && run && run.revivedInStage < 1) {
+      return { ok: true, data: { valid: true, won: false, canRevive: true, verifiedScore, totalScore: run.totalScore } };
+    }
+    if (run) { run.isActive = false; run.totalScore = nextTotal; saveLocalState(LOCAL_STREAK_KEY, run); }
+    return { ok: true, data: { valid: true, won: false, canRevive: false, verifiedScore, totalScore: nextTotal, earnedStardust: 1 } };
+  }
+
+  async function finishStreakLoss(payload) {
+    const r = await apiRequest('/api/streak/finish', 'POST', payload);
+    if (r.networkOk) return { ok: r.ok, data: r.data };
+    const run = loadLocalState(LOCAL_STREAK_KEY, null);
+    const totalScore = run ? run.totalScore : 0;
+    if (run) { run.isActive = false; saveLocalState(LOCAL_STREAK_KEY, run); }
+    return { ok: true, data: { valid: true, won: false, totalScore, earnedStardust: 0 } };
+  }
+
+  async function fetchDailyPuzzle(userId) {
+    const r = await apiRequest(`/api/daily-puzzle?userId=${encodeURIComponent(userId)}`);
+    if (r.networkOk && r.ok) return r.data;
+    const Adp = root.ThirdStarAdapter;
+    const dateKey = Adp ? Adp.getBjtDateKey() : new Date().toISOString().slice(0, 10);
+    const Eng = root.ThirdStarEngine;
+    return {
+      dateKey,
+      seed: Eng ? Eng.hashString(`DAILY-V2-${dateKey}`) : 20261206,
+      freeUsed: 0,
+      extraUsed: 0,
+      maxExtra: 2,
+      bestScore: 0
+    };
+  }
+
+  async function settleDailyPuzzle(payload) {
+    const r = await apiRequest('/api/daily-puzzle/settle', 'POST', payload);
+    if (r.networkOk) return { ok: r.ok, data: r.data };
+    return { ok: true, data: { valid: true, verifiedScore: payload.reportedScore || 0, bestScore: payload.reportedScore || 0, beatPercent: 86.4, earnedStardust: 1 } };
+  }
+
+  async function fetchLeaderboard(type, userId) {
+    const r = await apiRequest(`/api/leaderboard?type=${encodeURIComponent(type || 'daily')}&userId=${encodeURIComponent(userId || '')}`);
+    if (r.networkOk && r.ok) return r.data;
+    return { periodKey: 'local', type: type || 'daily', top: [], me: { rank: -1, bestScore: 0, totalPlayers: 0 }, nextRival: null };
+  }
+
+  async function fetchCollection(userId) {
+    const r = await apiRequest(`/api/collection?userId=${encodeURIComponent(userId)}`);
+    if (r.networkOk && r.ok) return r.data.collection;
+    const prof = loadLocalState(LOCAL_PROFILE_KEY, { collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} } });
+    return prof.collection;
+  }
+
+  async function collectionAction(payload) {
+    const r = await apiRequest('/api/collection/action', 'POST', payload);
+    if (r.networkOk) return { ok: r.ok, data: r.data };
+    return { ok: true, data: { ok: true } };
+  }
+
   const api = {
     getClientId,
     createRoomClient,
     fetchDailyTop,
-    submitDailyScore
+    submitDailyScore,
+    fetchProfile,
+    updateNickname,
+    startStreak,
+    saveStreakSnapshot,
+    rerollStreakStage,
+    reviveStreak,
+    settleStreak,
+    finishStreakLoss,
+    fetchDailyPuzzle,
+    settleDailyPuzzle,
+    fetchLeaderboard,
+    fetchCollection,
+    collectionAction
   };
 
   root.ThirdStarTransport = api;

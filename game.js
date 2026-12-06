@@ -7,10 +7,31 @@
 
 (() => {
   const Engine = window.ThirdStarEngine;
+  const StreakConfig = window.ThirdStarStreakConfig;
+  const Adapter = window.ThirdStarAdapter;
+  const AdManagerModule = window.ThirdStarAdManager;
+  const CollectionCatalog = window.ThirdStarCollection;
   const Renderer = window.ThirdStarRenderer;
   const Transport = window.ThirdStarTransport;
 
+  const userIdentity = Adapter ? Adapter.getOrCreateUser() : { userId: (Transport ? Transport.getClientId() : 'u_local'), nickname: '星旅人' };
+  const eventTracker = Adapter ? Adapter.createEventTracker({ userId: () => userIdentity.userId }) : null;
+  function trackEvent(name, params) {
+    if (eventTracker && eventTracker.track(name, params)) {
+      eventTracker.flush();
+    }
+  }
+  const adManager = AdManagerModule ? new AdManagerModule.AdManager({
+    storage: (typeof localStorage !== 'undefined' ? localStorage : undefined),
+    onEventTrack: (name, params) => trackEvent(name, params)
+  }) : null;
+  if (adManager) adManager.init();
+
   function haptic(level = 'light') {
+    if (Adapter && typeof Adapter.vibrate === 'function') {
+      Adapter.vibrate(level);
+      return;
+    }
     try {
       if (typeof wx !== 'undefined' && typeof wx.vibrateShort === 'function') {
         wx.vibrateShort({ type: level });
@@ -201,10 +222,21 @@
   };
 
   // --- Persistent Progress ---
-  let savedProgress = { unlockedStage: 0, cleared: {}, seenIntros: {}, theme: 'dawn' };
+  const todayBjtKey = Adapter ? Adapter.getBjtDateKey() : new Date().toISOString().slice(0, 10);
+  let savedProgress = {
+    unlockedStage: 0,
+    cleared: {},
+    seenIntros: {},
+    theme: 'dawn',
+    firstDayKey: todayBjtKey,
+    totalGamesPlayed: 0
+  };
   try {
     const raw = localStorage.getItem('third_star_v2');
-    if (raw) savedProgress = { ...savedProgress, ...JSON.parse(raw) };
+    if (raw) {
+      savedProgress = { ...savedProgress, ...JSON.parse(raw) };
+      if (!savedProgress.firstDayKey) savedProgress.firstDayKey = todayBjtKey;
+    }
   } catch (_) {}
 
   function applyBodyTheme() {
@@ -264,6 +296,37 @@
     guidePair: null
   };
 
+  const stageB = {
+    homeMode: 'streak',
+    profile: null,
+    activeRun: null,
+    collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+    honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
+    runId: null,
+    stageNum: 1,
+    totalScore: 0,
+    rerolledInStage: 0,
+    revivedInStage: 0,
+    engineState: null,
+    actionLog: [],
+    hintsLeft: 2,
+    lastHintAt: 0,
+    hintEdge: null,
+    thinkStartAt: 0,
+    nextRival: null,
+    dailyInfo: null,
+    dailyAdToken: null,
+    tutorialStep: 1,
+    tutorialStartedAt: 0,
+    pendingSettle: null,
+    pendingInitPromise: null,
+    aiTimer: null,
+    matchStartedAt: 0,
+    lbType: 'daily',
+    colThemeId: 'spring_kite',
+    colSplash: null
+  };
+
   const bgMotes = Array.from({ length: 42 }, () => ({
     x: Math.random(),
     y: Math.random(),
@@ -279,9 +342,15 @@
     homeScreen: $('homeScreen'),
     gameScreen: $('gameScreen'),
     stagePicker: $('stagePicker'),
+    homeModeTabs: $('homeModeTabs'),
+    btnLeaderboard: $('btnLeaderboard'),
+    btnCollection: $('btnCollection'),
+    lblHomeDust: $('lblHomeDust'),
+    heroHonorBadge: $('heroHonorBadge'),
     startBtnTitle: $('startBtnTitle'),
     startBtnSub: $('startBtnSub'),
     btnStartJourney: $('btnStartJourney'),
+    btnRestartStreak: $('btnRestartStreak'),
     btnDaily: $('btnDaily'),
     btnPvP: $('btnPvP'),
     btnEnterCode: $('btnEnterCode'),
@@ -311,6 +380,13 @@
     lblRemainTris: $('lblRemainTris'),
     coachBar: $('coachBar'),
     unlockToast: $('unlockToast'),
+    rivalCapsule: $('rivalCapsule'),
+    stagePreviewBar: $('stagePreviewBar'),
+    lblStagePreviewText: $('lblStagePreviewText'),
+    btnRerollStage: $('btnRerollStage'),
+    iaaTools: $('iaaTools'),
+    btnRewind: $('btnRewind'),
+    btnHint: $('btnHint'),
 
     btnReroll: $('btnReroll'),
     lblRerollLeft: $('lblRerollLeft'),
@@ -325,10 +401,19 @@
     introDesc: $('introDesc'),
     btnAckIntro: $('btnAckIntro'),
 
+    rescueOverlay: $('rescueOverlay'),
+    rescueTitle: $('rescueTitle'),
+    rescueSub: $('rescueSub'),
+    btnReviveKeep: $('btnReviveKeep'),
+    btnDeclineRevive: $('btnDeclineRevive'),
+
     resultOverlay: $('resultOverlay'),
+    resStamp: $('resStamp'),
+    resStampVal: $('resStampVal'),
     resBadge: $('resBadge'),
     resHeadline: $('resHeadline'),
     resSub: $('resSub'),
+    resDelta: $('resDelta'),
     resScoreRow: $('resScoreRow'),
     resRankList: $('resRankList'),
     dailyLbBox: $('dailyLbBox'),
@@ -339,6 +424,8 @@
     resWho2: $('resWho2'),
     resPts1: $('resPts1'),
     resPts2: $('resPts2'),
+    btnDoubleStar: $('btnDoubleStar'),
+    btnDailyRetry: $('btnDailyRetry'),
     lobbyOverlay: $('lobbyOverlay'),
     lobbyTabs: $('lobbyTabs'),
     lobbyConfigPane: $('lobbyConfigPane'),
@@ -373,7 +460,27 @@
     btnSavePoster: $('btnSavePoster'),
     inpChallengeCode: $('inpChallengeCode'),
     btnStartCodeChallenge: $('btnStartCodeChallenge'),
-    btnCloseChallenge: $('btnCloseChallenge')
+    btnCloseChallenge: $('btnCloseChallenge'),
+
+    leaderboardOverlay: $('leaderboardOverlay'),
+    lbTabs: $('lbTabs'),
+    inpLbNick: $('inpLbNick'),
+    btnSaveNick: $('btnSaveNick'),
+    lbList: $('lbList'),
+    lbMeBar: $('lbMeBar'),
+    btnCloseLb: $('btnCloseLb'),
+
+    collectionOverlay: $('collectionOverlay'),
+    colStardust: $('colStardust'),
+    colThemeTitle: $('colThemeTitle'),
+    colThemeSub: $('colThemeSub'),
+    colTabs: $('colTabs'),
+    collectionCanvas: $('collectionCanvas'),
+    colHintText: $('colHintText'),
+    btnSkinTry: $('btnSkinTry'),
+    btnApplyTheme: $('btnApplyTheme'),
+    btnExportAlbumPoster: $('btnExportAlbumPoster'),
+    btnCloseCol: $('btnCloseCol')
   };
 
   // --- Geometry Engine ---
@@ -432,8 +539,12 @@
     return true;
   }
 
+  function usesCanonicalBoard() {
+    return state.mode === 'room' || state.mode === 'streak' || state.mode === 'daily' || state.mode === 'tutorial';
+  }
+
   function getRoomTransform() {
-    return state.mode === 'room' ? Engine.computeViewportTransform(state.w, state.h) : null;
+    return usesCanonicalBoard() ? Engine.computeViewportTransform(state.w, state.h) : null;
   }
 
   function toBoardCoords(p) {
@@ -442,13 +553,13 @@
   }
 
   function boardBounds() {
-    return state.mode === 'room'
+    return usesCanonicalBoard()
       ? { w: Engine.CANONICAL_W || 360, h: Engine.CANONICAL_H || 480 }
       : { w: state.w, h: state.h };
   }
 
   function isEdgeAllowed(a, b) {
-    if (state.mode === 'room' && Engine && Engine.isValidEdge) {
+    if (usesCanonicalBoard() && Engine && Engine.isValidEdge) {
       return Engine.isValidEdge(state, a, b);
     }
     return isValidEdge(a, b);
@@ -459,7 +570,7 @@
     if (hasEdge(edges, i, j)) return '这两颗星已经连过啦';
     const A = stars[i], B = stars[j];
     if (!A || !B) return '这两颗星连不上哦';
-    const clearR = state.mode === 'room' ? 14 : Math.max(15, Math.min(state.w, state.h) * 0.038);
+    const clearR = usesCanonicalBoard() ? 14 : Math.max(15, Math.min(state.w, state.h) * 0.038);
     for (let k = 0; k < stars.length; k++) {
       if (k !== i && k !== j && pointToSegDist(stars[k], A, B, true) < clearR) return '中间隔着别的星星哦';
     }
@@ -730,7 +841,24 @@
   }
 
   // --- Home & Lifecycle ---
+  function getModeTabKey(btn) {
+    if (!btn) return 'streak';
+    const d = btn.dataset || {};
+    if (d.mode || d.homeMode || d.tab) return d.mode || d.homeMode || d.tab;
+    const txt = btn.textContent || '';
+    if (txt.includes('新手') || txt.includes('教学')) return 'tutorial';
+    if (txt.includes('章节') || txt.includes('练习')) return 'stages';
+    return 'streak';
+  }
+
   function renderHomePicker() {
+    if (dom.homeModeTabs) {
+      dom.homeModeTabs.querySelectorAll('button').forEach(btn => {
+        btn.classList.toggle('active', getModeTabKey(btn) === stageB.homeMode);
+      });
+    }
+    dom.stagePicker.classList.toggle('hidden', stageB.homeMode !== 'stages');
+
     dom.stagePicker.innerHTML = '';
     STAGES.forEach((st, idx) => {
       const unlocked = idx <= savedProgress.unlockedStage + 1;
@@ -760,9 +888,76 @@
   }
 
   function updateHomeCTA() {
+    if (stageB.homeMode === 'streak') {
+      if (stageB.activeRun) {
+        const run = stageB.activeRun;
+        const stageNum = run.stageNum || run.currentStage || 1;
+        const score = run.totalScore ?? run.cumulativeScore ?? 0;
+        dom.startBtnTitle.textContent = `继续闯星 · 第 ${stageNum} 局`;
+        dom.startBtnSub.textContent = `累计 ${score} 分 · 无尽连胜冲榜`;
+        if (dom.btnRestartStreak) dom.btnRestartStreak.classList.remove('hidden');
+      } else {
+        dom.startBtnTitle.textContent = '开始闯星 · 第 1 局';
+        dom.startBtnSub.textContent = '连续闯关冲榜 · 解锁星尘图鉴';
+        if (dom.btnRestartStreak) dom.btnRestartStreak.classList.add('hidden');
+      }
+      return;
+    }
+    if (stageB.homeMode === 'tutorial') {
+      dom.startBtnTitle.textContent = '新手 3 步教学';
+      dom.startBtnSub.textContent = '30 秒上手 · 连线成角与星点同化';
+      if (dom.btnRestartStreak) dom.btnRestartStreak.classList.add('hidden');
+      return;
+    }
     const st = STAGES[state.selectedStageIdx];
     dom.startBtnTitle.textContent = `进入${st.stepLabel} · ${st.name}`;
     dom.startBtnSub.textContent = st.subtitle;
+    if (dom.btnRestartStreak) dom.btnRestartStreak.classList.add('hidden');
+  }
+
+  function formatHonorBadgeText(honors) {
+    if (!honors) return '';
+    if (honors.weeklyTitle) return honors.weeklyTitle;
+    if (honors.dailyBadge === 'gold') return '昨夜星冠';
+    if (honors.dailyBadge === 'silver') return '昨夜星芒';
+    if (honors.dailyBadge === 'bronze') return '昨夜微光';
+    return '';
+  }
+
+  async function refreshHomeMeta() {
+    const curDust = (stageB.collection && stageB.collection.stardust) || 0;
+    if (dom.lblHomeDust) {
+      dom.lblHomeDust.textContent = String(curDust);
+      dom.lblHomeDust.classList.toggle('hidden', !(curDust > 0));
+    }
+    if (!Transport || typeof Transport.fetchProfile !== 'function') return;
+    try {
+      const prof = await Transport.fetchProfile(userIdentity.userId);
+      if (!prof || prof.ok === false) return;
+      stageB.profile = prof;
+      if (prof.user && prof.user.nickname) userIdentity.nickname = prof.user.nickname;
+      stageB.activeRun = prof.activeRun || null;
+      if (prof.collection) stageB.collection = prof.collection;
+      if (prof.honors) stageB.honors = prof.honors;
+      const nextDust = (stageB.collection && stageB.collection.stardust) || 0;
+      if (dom.lblHomeDust) {
+        dom.lblHomeDust.textContent = String(nextDust);
+        dom.lblHomeDust.classList.toggle('hidden', !(nextDust > 0));
+      }
+      if (dom.heroHonorBadge) {
+        const badgeText = formatHonorBadgeText(stageB.honors);
+        if (badgeText) {
+          dom.heroHonorBadge.textContent = badgeText;
+          dom.heroHonorBadge.classList.remove('hidden');
+        } else {
+          dom.heroHonorBadge.classList.add('hidden');
+        }
+      }
+      if (state.screen === 'home') {
+        renderHomePicker();
+        updateHomeCTA();
+      }
+    } catch (_) {}
   }
 
   function syncTopIcons() {
@@ -793,7 +988,7 @@
         gameCanvas.width = Math.round(rect.width * state.dpr);
         gameCanvas.height = Math.round(rect.height * state.dpr);
         ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-        if (state.mode !== 'room' && state.stars.length && prevW > 0 && prevH > 0) {
+        if (!usesCanonicalBoard() && state.stars.length && prevW > 0 && prevH > 0) {
           const sx = state.w / prevW, sy = state.h / prevH;
           state.stars.forEach(s => { s.x *= sx; s.y *= sy; });
           state.darkStars.forEach(d => { d.x *= sx; d.y *= sy; });
@@ -806,8 +1001,443 @@
     }
   }
 
+  function isEngineCommercialMode() {
+    return state.mode === 'streak' || state.mode === 'daily' || state.mode === 'tutorial';
+  }
+
+  function clearCommercialTimers() {
+    if (stageB.aiTimer) {
+      clearTimeout(stageB.aiTimer);
+      stageB.aiTimer = null;
+    }
+  }
+
+  function resetTwoPlayerStripIfNeeded() {
+    state.playerCount = 2;
+    if (dom.scoreStrip) {
+      dom.scoreStrip.classList.remove('multi');
+      dom.scoreStrip.style.removeProperty('--cols');
+    }
+  }
+
+  function syncFromEngineState(es, events = [], isFresh = false) {
+    if (!es) return;
+    stageB.engineState = es;
+    const now = performance.now();
+
+    const prevEdgesLen = (state.edges || []).length;
+    const turnChanged = state.turn !== es.turn;
+    const prevEdgeBorn = new Map();
+    const prevTriMap = new Map();
+
+    if (isFresh) {
+      state.selectedStar = null;
+      state.sparkles = [];
+      state.starMoods = {};
+      state.shakeStar = null;
+      state.bubbles = [];
+      state.popups = [];
+      state.ripples = [];
+    } else {
+      for (const e of state.edges || []) {
+        prevEdgeBorn.set(`${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`, e.born || 0);
+      }
+      for (const t of state.triangles || []) {
+        prevTriMap.set(`${t.a}-${t.b}-${t.c}`, t);
+      }
+    }
+
+    const nextEdges = (es.edges || []).map((e) => {
+      const k = `${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`;
+      const had = prevEdgeBorn.has(k);
+      const born = had ? prevEdgeBorn.get(k) : (isFresh ? 0 : now);
+      return Object.assign({}, e, { born });
+    });
+
+    const isNight = savedProgress.theme === 'night';
+    let newTriCount = 0;
+    let assimilatedCount = 0;
+    let hasSpecial = false;
+
+    const nextTris = (es.triangles || []).map((t) => {
+      const k = `${t.a}-${t.b}-${t.c}`;
+      const oldT = prevTriMap.get(k);
+      if (oldT) {
+        if (oldT.owner !== t.owner) {
+          assimilatedCount++;
+          setStarMood(t.a, 'sad', 200, 0); setStarMood(t.a, 'happy', 300, 200);
+          setStarMood(t.b, 'sad', 200, 0); setStarMood(t.b, 'happy', 300, 200);
+          setStarMood(t.c, 'sad', 200, 0); setStarMood(t.c, 'happy', 300, 200);
+          if (t.cx != null && t.cy != null) spawnSparkles(t.cx, t.cy, 6);
+          return Object.assign({}, t, {
+            createdAt: oldT.createdAt != null ? oldT.createdAt : 0,
+            prevOwner: oldT.owner,
+            flippedAt: now
+          });
+        }
+        return Object.assign({}, t, {
+          createdAt: oldT.createdAt != null ? oldT.createdAt : 0,
+          prevOwner: oldT.prevOwner,
+          flippedAt: oldT.flippedAt
+        });
+      }
+      if (!isFresh) {
+        newTriCount++;
+        if (t.hasGold || (t.pulsarIds && t.pulsarIds.length)) hasSpecial = true;
+        setStarMood(t.a, 'happy', 320, 0);
+        setStarMood(t.b, 'happy', 320, 0);
+        setStarMood(t.c, 'happy', 320, 0);
+        if (t.cx != null && t.cy != null) {
+          const seatCol = Renderer.getSeatColor(t.owner || es.turn, isNight);
+          spawnSparkles(t.cx, t.cy, 6);
+          state.ripples.push({ x: t.cx, y: t.cy, color: seatCol.rgb, born: now });
+          state.popups.push({ x: t.cx, y: t.cy, text: `+${t.points || 1}`, color: seatCol.hex, born: now });
+        }
+      }
+      return Object.assign({}, t, { createdAt: isFresh ? 0 : now });
+    });
+
+    if (!isFresh && (nextEdges.length !== prevEdgesLen || turnChanged || es.phase === 'ended')) {
+      stageB.hintEdge = null;
+    }
+
+    Object.assign(state, {
+      playerCount: 2,
+      seed: es.seed,
+      stars: (es.stars || []).map((s, idx) => Object.assign({ id: idx, phase: s.phase != null ? s.phase : idx * 1.1 }, s)),
+      darkStars: es.darkStars || [],
+      edges: nextEdges,
+      triangles: nextTris,
+      scores: { 1: (es.scores && es.scores[1]) || 0, 2: (es.scores && es.scores[2]) || 0 },
+      turn: es.turn,
+      phase: es.phase,
+      rolledValue: es.rolledValue || 0,
+      stepsLeft: es.stepsLeft || 0,
+      drewThisTurn: Boolean(es.drewThisTurn),
+      rerolls: Object.assign({ 1: 0, 2: 0 }, es.rerolls || {}),
+      banked: Object.assign({ 1: 0, 2: 0 }, es.banked || {}),
+      totalTargetTris: es.totalTargetTris || 1,
+      hitRadius: es.hitRadius || 24,
+      gameOver: es.phase === 'ended',
+      selectedStar: es.turn === 1 && es.phase === 'draw' ? state.selectedStar : null
+    });
+
+    stageB.thinkStartAt = (es.turn === 1 && es.phase === 'draw' && state.mode !== 'tutorial') ? now : 0;
+
+    if (!isFresh) {
+      if (assimilatedCount > 0) {
+        sfx.assimilate();
+        haptic('medium');
+        showToast(`星域同化！翻转 ${assimilatedCount} 处三角`);
+      } else if (newTriCount > 0) {
+        sfx.claim(newTriCount, hasSpecial);
+        haptic(newTriCount >= 2 ? 'medium' : 'light');
+      } else if (nextEdges.length > prevEdgesLen) {
+        sfx.line();
+      }
+      if (Array.isArray(events)) {
+        for (const ev of events) {
+          if (ev && ev.type === 'shatter') showToast('破局星爆：震断一条孤立连线！');
+          if (ev && ev.type === 'twin_resonance') showToast('双子星共鸣：免费加画一条邻边！');
+          if (ev && ev.type === 'void_steal') showToast('噬星漩涡：吸取对手 1 分！');
+        }
+      }
+    }
+  }
+
+  function updateCommercialTools() {
+    if (!dom.iaaTools) return;
+    const isCom = state.mode === 'streak' || state.mode === 'daily';
+    const showTools = isCom && state.phase !== 'ended';
+    dom.iaaTools.classList.toggle('hidden', !showTools);
+    const adBusy = Boolean(adManager && adManager.busy);
+    const es = stageB.engineState;
+
+    if (showTools) {
+      stageB.shownAds = stageB.shownAds || {};
+      if (!stageB.shownAds.hint) {
+        stageB.shownAds.hint = true;
+        trackEvent('ad_icon_show', { placement: 'hint', mode: state.mode });
+      }
+      if (!stageB.shownAds.rewind) {
+        stageB.shownAds.rewind = true;
+        trackEvent('ad_icon_show', { placement: 'rewind', mode: state.mode });
+      }
+    }
+
+    if (dom.btnRewind) {
+      const canRewind = Boolean(
+        showTools &&
+        state.turn === 1 &&
+        es &&
+        (es.rewindsUsed || 0) < 1 &&
+        es._rewindCheckpoint &&
+        !adBusy
+      );
+      dom.btnRewind.disabled = !canRewind;
+    }
+
+    if (dom.btnHint) {
+      const coolOk = Date.now() - (stageB.lastHintAt || 0) >= 30000;
+      const canHint = Boolean(
+        showTools &&
+        state.turn === 1 &&
+        state.phase === 'draw' &&
+        stageB.hintsLeft > 0 &&
+        coolOk &&
+        !adBusy
+      );
+      dom.btnHint.disabled = !canHint;
+      if (!canHint) dom.btnHint.classList.remove('glow');
+    }
+
+    if (dom.stagePreviewBar) {
+      const showPreview = Boolean(
+        state.mode === 'streak' &&
+        stageB.actionLog.length === 0 &&
+        state.phase === 'roll' &&
+        es && es.config
+      );
+      dom.stagePreviewBar.classList.toggle('hidden', !showPreview);
+      if (showPreview && dom.lblStagePreviewText) {
+        dom.lblStagePreviewText.textContent = `星象：${es.config.subtitle || '标准经典星图'}`;
+      }
+      if (dom.btnRerollStage) {
+        const canRerollStage = Boolean(showPreview && stageB.stageNum >= 3 && stageB.rerolledInStage < 1);
+        dom.btnRerollStage.classList.toggle('hidden', !canRerollStage);
+        dom.btnRerollStage.disabled = adBusy;
+        if (canRerollStage) {
+          stageB.shownAds = stageB.shownAds || {};
+          if (!stageB.shownAds.reroll) {
+            stageB.shownAds.reroll = true;
+            trackEvent('ad_icon_show', { placement: 'reroll', stageNum: stageB.stageNum });
+          }
+        }
+      }
+    }
+  }
+
+  function updateRivalCapsule() {
+    if (!dom.rivalCapsule) return;
+    if (state.mode !== 'streak' || !stageB.nextRival) {
+      dom.rivalCapsule.classList.add('hidden');
+      return;
+    }
+    const curComScore = (stageB.engineState && stageB.engineState.commercialScore) || 0;
+    const liveTotal = (stageB.totalScore || 0) + curComScore;
+    const gap = stageB.nextRival.score - liveTotal;
+    if (gap <= 0) {
+      const rivalName = stageB.nextRival.nickname || '前一位星旅人';
+      stageB.nextRival = null;
+      dom.rivalCapsule.classList.add('hidden');
+      showToast(`已超越「${rivalName}」！`);
+      return;
+    }
+    if (gap <= 300) {
+      dom.rivalCapsule.textContent = `距离超越「${stageB.nextRival.nickname || '星旅人'}」还差 ${gap} 分`;
+      dom.rivalCapsule.classList.remove('hidden');
+    } else {
+      dom.rivalCapsule.classList.add('hidden');
+    }
+  }
+
+  function startTutorialMatch(step = 1) {
+    clearCommercialTimers();
+    stageB.pendingInitPromise = null;
+    state.mode = 'tutorial';
+    resetTwoPlayerStripIfNeeded();
+    dom.homeScreen.classList.add('hidden');
+    dom.gameScreen.classList.remove('hidden');
+    dom.resultOverlay.classList.add('hidden');
+    if (dom.rescueOverlay) dom.rescueOverlay.classList.add('hidden');
+    if (dom.introOverlay) dom.introOverlay.classList.add('hidden');
+    state.screen = 'game';
+    resizeAll();
+
+    stageB.tutorialStep = Math.max(1, Math.min(3, step));
+    stageB.actionLog = [];
+    stageB.hintEdge = null;
+    stageB.shownAds = {};
+    stageB.nextRival = null;
+
+    const es = Engine.createMatchState({
+      mode: 'tutorial',
+      tutorialStep: stageB.tutorialStep,
+      seed: 100 + stageB.tutorialStep
+    });
+    syncFromEngineState(es, [], true);
+    state.guidePair = stageB.tutorialStep === 1 ? [0, 2] : stageB.tutorialStep === 2 ? [1, 3] : [0, 1];
+    refreshHUD();
+    trackEvent('tutorial_step', { step: stageB.tutorialStep, status: 'start' });
+  }
+
+  function startStreakMatch({ restart = false } = {}) {
+    clearCommercialTimers();
+    state.mode = 'streak';
+    resetTwoPlayerStripIfNeeded();
+    dom.homeScreen.classList.add('hidden');
+    dom.gameScreen.classList.remove('hidden');
+    dom.resultOverlay.classList.add('hidden');
+    if (dom.rescueOverlay) dom.rescueOverlay.classList.add('hidden');
+    if (dom.introOverlay) dom.introOverlay.classList.add('hidden');
+    state.screen = 'game';
+    resizeAll();
+
+    const optRun = (!restart && stageB.activeRun)
+      ? stageB.activeRun
+      : { stageNum: 1, seed: (Math.random() * 0xffffffff) >>> 0 || 1, totalScore: 0, rerolledInStage: 0, revivedInStage: 0 };
+
+    stageB.stageNum = optRun.stageNum || 1;
+    stageB.totalScore = optRun.totalScore || 0;
+    stageB.rerolledInStage = optRun.rerolledInStage || 0;
+    stageB.revivedInStage = optRun.revivedInStage || 0;
+    stageB.hintsLeft = 2;
+    stageB.lastHintAt = 0;
+    stageB.hintEdge = null;
+    stageB.actionLog = [];
+    stageB.shownAds = {};
+    stageB.pendingSettle = null;
+
+    const optState = Engine.createMatchState({ mode: 'streak', stageNum: stageB.stageNum, seed: optRun.seed });
+    syncFromEngineState(optState, [], true);
+    refreshHUD();
+
+    stageB.pendingInitPromise = (async () => {
+      if (!Transport || typeof Transport.startStreak !== 'function') return;
+      try {
+        let res = await Transport.startStreak({
+          userId: userIdentity.userId,
+          nickname: userIdentity.nickname,
+          restart,
+          resume: !restart
+        });
+        if (res && res.status === 409) {
+          res = await Transport.startStreak({
+            userId: userIdentity.userId,
+            nickname: userIdentity.nickname,
+            restart: false,
+            resume: true
+          });
+        }
+        if (res && res.ok && res.data && res.data.seed) {
+          const data = res.data;
+          stageB.runId = data.runId;
+          stageB.stageNum = data.stageNum || 1;
+          stageB.totalScore = data.totalScore || 0;
+          stageB.rerolledInStage = data.rerolledInStage || 0;
+          stageB.revivedInStage = data.revivedInStage || 0;
+          stageB.activeRun = data;
+
+          const es = Engine.createMatchState({ mode: 'streak', stageNum: stageB.stageNum, seed: data.seed });
+          const snapLog = (data.snapshot && !data.snapshot.pendingLoss && Array.isArray(data.snapshot.actionLog))
+            ? data.snapshot.actionLog
+            : [];
+          stageB.actionLog = [];
+          for (const act of snapLog) {
+            const stepOut = Engine.applyAction(es, act);
+            if (stepOut && stepOut.ok) stageB.actionLog.push(act);
+          }
+          if (state.screen === 'game' && state.mode === 'streak') {
+            syncFromEngineState(es, [], true);
+            refreshHUD();
+          }
+          trackEvent('run_start', {
+            runId: stageB.runId,
+            stageNum: stageB.stageNum,
+            resumed: snapLog.length > 0
+          });
+        }
+        if (typeof Transport.fetchLeaderboard === 'function') {
+          const lb = await Transport.fetchLeaderboard('daily', userIdentity.userId);
+          stageB.nextRival = (lb && lb.nextRival) ? lb.nextRival : null;
+          if (state.screen === 'game' && state.mode === 'streak') updateRivalCapsule();
+        }
+      } catch (_) {}
+    })();
+  }
+
+  function startDailyV2Match({ adToken = null } = {}) {
+    clearCommercialTimers();
+    state.mode = 'daily';
+    resetTwoPlayerStripIfNeeded();
+    dom.homeScreen.classList.add('hidden');
+    dom.gameScreen.classList.remove('hidden');
+    dom.resultOverlay.classList.add('hidden');
+    if (dom.rescueOverlay) dom.rescueOverlay.classList.add('hidden');
+    if (dom.introOverlay) dom.introOverlay.classList.add('hidden');
+    state.screen = 'game';
+    resizeAll();
+
+    stageB.hintsLeft = 2;
+    stageB.lastHintAt = 0;
+    stageB.hintEdge = null;
+    stageB.actionLog = [];
+    stageB.shownAds = {};
+    stageB.dailyAdToken = adToken;
+    stageB.nextRival = null;
+
+    const fallbackSeed = Engine.hashString(`DAILY-V2-${todayBjtKey}`);
+    const optState = Engine.createMatchState({ mode: 'daily', seed: fallbackSeed });
+    syncFromEngineState(optState, [], true);
+    refreshHUD();
+
+    stageB.pendingInitPromise = (async () => {
+      if (!Transport || typeof Transport.fetchDailyPuzzle !== 'function') return;
+      try {
+        const info = await Transport.fetchDailyPuzzle(userIdentity.userId);
+        if (!info || !info.seed) return;
+        stageB.dailyInfo = info;
+
+        if (info.freeUsed >= 1 && !stageB.dailyAdToken) {
+          if (info.extraUsed >= (info.maxExtra || 2)) {
+            showToast('今日挑战次数已圆满，明日再来观星吧');
+            state.screen = 'home';
+            dom.gameScreen.classList.add('hidden');
+            dom.homeScreen.classList.remove('hidden');
+            refreshHomeMeta();
+            return;
+          }
+          if (adManager) {
+            trackEvent('ad_icon_show', { placement: 'daily_retry' });
+            const adRes = await adManager.showRewardAd('daily_retry');
+            if (!adRes.success) {
+              showToast(adRes.toast || '暂未完成观看，已返回星图主页');
+              state.screen = 'home';
+              dom.gameScreen.classList.add('hidden');
+              dom.homeScreen.classList.remove('hidden');
+              refreshHomeMeta();
+              return;
+            }
+            stageB.dailyAdToken = adRes.adToken;
+          }
+        }
+
+        if (state.screen === 'game' && state.mode === 'daily') {
+          const es = Engine.createMatchState({ mode: 'daily', seed: info.seed });
+          stageB.actionLog = [];
+          syncFromEngineState(es, [], true);
+          refreshHUD();
+          trackEvent('daily_start', { dateKey: info.dateKey, seed: info.seed, isExtra: info.freeUsed >= 1 });
+        }
+      } catch (_) {}
+    })();
+  }
+
   function startMatch(mode, customSeed = null) {
+    clearCommercialTimers();
+    stageB.engineState = null;
+    stageB.pendingInitPromise = null;
+    stageB.hintEdge = null;
+    stageB.thinkStartAt = 0;
+    stageB.nextRival = null;
+    if (dom.lblSubStatus) dom.lblSubStatus.classList.add('hidden');
+    if (dom.iaaTools) dom.iaaTools.classList.add('hidden');
+    if (dom.stagePreviewBar) dom.stagePreviewBar.classList.add('hidden');
+    if (dom.rivalCapsule) dom.rivalCapsule.classList.add('hidden');
+    if (dom.rescueOverlay) dom.rescueOverlay.classList.add('hidden');
+
     state.mode = mode;
+    resetTwoPlayerStripIfNeeded();
     dom.homeScreen.classList.add('hidden');
     dom.gameScreen.classList.remove('hidden');
     dom.resultOverlay.classList.add('hidden');
@@ -865,6 +1495,10 @@
   }
 
   function computeOnboardingHint() {
+    if (state.mode === 'tutorial') {
+      state.guidePair = stageB.tutorialStep === 1 ? [0, 2] : stageB.tutorialStep === 2 ? [1, 3] : [0, 1];
+      return;
+    }
     if (state.mode !== 'stage' || state.selectedStageIdx !== 0 || state.turn !== 1) {
       state.guidePair = null;
       return;
@@ -903,6 +1537,9 @@
   function refreshHUD() {
     syncTopIcons();
     if (state.mode === 'room') {
+      if (dom.iaaTools) dom.iaaTools.classList.add('hidden');
+      if (dom.stagePreviewBar) dom.stagePreviewBar.classList.add('hidden');
+      if (dom.rivalCapsule) dom.rivalCapsule.classList.add('hidden');
       const isMyTurn = state.turn === state.mySeat && !state.gameOver;
       if (isMyTurn && state.phase === 'draw') {
         dom.coachBar.textContent = state.selectedStar !== null
@@ -911,23 +1548,44 @@
       }
       return;
     }
-    const cfg = currentStageConfig();
+
+    const isCom = isEngineCommercialMode();
+    const es = isCom ? stageB.engineState : null;
+    const cfg = (es && es.config) ? es.config : currentStageConfig();
     const isPvP = state.mode === 'pvp';
 
-    if (state.mode === 'daily') {
-      const d = new Date();
-      dom.lblStageName.textContent = `今日挑战 · ${d.getMonth() + 1}月${d.getDate()}日`;
+    if (state.mode === 'streak' && es) {
+      dom.lblStageName.textContent = `第 ${stageB.stageNum} 局 · ${cfg.name}`;
       dom.lblChallengeTarget.classList.add('hidden');
+      if (dom.lblSubStatus) {
+        dom.lblSubStatus.textContent = `累计 ${stageB.totalScore + (es.commercialScore || 0)} 分`;
+        dom.lblSubStatus.classList.remove('hidden');
+      }
+    } else if (state.mode === 'tutorial' && es) {
+      dom.lblStageName.textContent = `新手引导 ${stageB.tutorialStep}/3 · ${cfg.name}`;
+      dom.lblChallengeTarget.classList.add('hidden');
+      if (dom.lblSubStatus) dom.lblSubStatus.classList.add('hidden');
+    } else if (state.mode === 'daily') {
+      const dateLabel = (stageB.dailyInfo && stageB.dailyInfo.dateKey) || todayBjtKey;
+      dom.lblStageName.textContent = `今日挑战 · ${dateLabel}`;
+      dom.lblChallengeTarget.classList.add('hidden');
+      if (dom.lblSubStatus && es) {
+        dom.lblSubStatus.textContent = `本局 ${es.commercialScore || 0} 分`;
+        dom.lblSubStatus.classList.remove('hidden');
+      }
     } else if (state.mode === 'challenge' && state.challengeInfo) {
       dom.lblStageName.textContent = `同图挑战 #${(state.seed % 10000).toString().padStart(4, '0')}`;
       dom.lblChallengeTarget.textContent = `目标：超越「${state.challengeInfo.fromName}」的 ${state.challengeInfo.targetScore} 分`;
       dom.lblChallengeTarget.classList.remove('hidden');
+      if (dom.lblSubStatus) dom.lblSubStatus.classList.add('hidden');
     } else if (isPvP) {
       dom.lblStageName.textContent = `双人同屏 · ${cfg.name}`;
       dom.lblChallengeTarget.classList.add('hidden');
+      if (dom.lblSubStatus) dom.lblSubStatus.classList.add('hidden');
     } else {
       dom.lblStageName.textContent = `${cfg.stepLabel} · ${cfg.name}`;
       dom.lblChallengeTarget.classList.add('hidden');
+      if (dom.lblSubStatus) dom.lblSubStatus.classList.add('hidden');
     }
 
     dom.lblP1.textContent = isPvP ? '赤陶 P1' : (state.banked[1] > 0 ? '你 (+1步)' : '你');
@@ -974,6 +1632,8 @@
 
       if (!humanTurn) {
         dom.coachBar.textContent = `对手正在连线（剩余 ${state.stepsLeft} 步）`;
+      } else if (state.mode === 'tutorial' && cfg.subtitle) {
+        dom.coachBar.textContent = cfg.subtitle;
       } else if (state.mode === 'stage' && state.selectedStageIdx === 0 && state.triangles.length === 0) {
         if (state.edges.length === 2 && state.guidePair) {
           dom.coachBar.textContent = '连上第 3 条边，闭合三角形即可得分';
@@ -996,6 +1656,9 @@
       dom.btnBank.disabled = true;
       dom.coachBar.textContent = '所有可围区域均已点亮';
     }
+
+    updateCommercialTools();
+    updateRivalCapsule();
   }
 
   function showToast(msg) {
@@ -1006,7 +1669,53 @@
   }
 
   // --- Actions ---
-  function rollDice(isReroll = false) {
+  async function rollDice(isReroll = false) {
+    if (isEngineCommercialMode()) {
+      if (stageB.pendingInitPromise) {
+        try { await stageB.pendingInitPromise; } catch (_) {}
+      }
+      const es = stageB.engineState;
+      if (!es || !isEngineCommercialMode() || state.screen !== 'game') return;
+      if (state.phase === 'ended' || es.phase === 'ended') return;
+      if (!isReroll && (state.phase !== 'roll' || es.phase !== 'roll')) return;
+      if (isReroll && (es.drewThisTurn || ((es.rerolls && es.rerolls[state.turn]) || 0) <= 0)) return;
+
+      state.phase = 'rolling';
+      dom.btnOrb.disabled = true;
+      dom.btnOrb.classList.remove('pulse');
+      dom.btnReroll.disabled = true;
+      dom.btnBank.disabled = true;
+      if (dom.btnHint) dom.btnHint.disabled = true;
+      if (dom.btnRewind) dom.btnRewind.disabled = true;
+
+      let ticks = 0;
+      const timer = setInterval(() => {
+        ticks++;
+        const face = Math.floor(Math.random() * 6) + 1;
+        dom.orbDieBox.innerHTML = renderDieSVG(face);
+        dom.orbLabel.textContent = '摇点中…';
+        sfx.tick(ticks);
+
+        if (ticks >= 4) {
+          clearInterval(timer);
+          if (state.screen !== 'game' || !isEngineCommercialMode() || !stageB.engineState) return;
+          const act = { type: isReroll ? 'reroll' : 'roll', seat: stageB.engineState.turn };
+          const out = Engine.applyAction(stageB.engineState, act);
+          if (out && out.ok) {
+            stageB.actionLog.push(act);
+            syncFromEngineState(stageB.engineState, out.events, false);
+          }
+          refreshHUD();
+          if (state.phase === 'ended') {
+            onCommercialMatchEnded();
+          } else if (state.turn === 2) {
+            runEngineAITurn();
+          }
+        }
+      }, 35);
+      return;
+    }
+
     if (state.phase === 'ended') return;
     if (!isReroll && state.phase !== 'roll') return;
     if (isReroll && (state.drewThisTurn || state.rerolls[state.turn] <= 0)) return;
@@ -1123,6 +1832,25 @@
   }
 
   function bankStep() {
+    if (isEngineCommercialMode() && stageB.engineState) {
+      const es = stageB.engineState;
+      const act = { type: 'bank', seat: es.turn };
+      const out = Engine.applyAction(es, act);
+      if (!out || !out.ok) return;
+      stageB.actionLog.push(act);
+      state.selectedStar = null;
+      sfx.select();
+      showToast('已留存 1 步至下一回合');
+      syncFromEngineState(es, out.events, false);
+      refreshHUD();
+      if (state.phase === 'ended') {
+        onCommercialMatchEnded();
+      } else if (state.turn === 2) {
+        runEngineAITurn();
+      }
+      return;
+    }
+
     if (state.phase !== 'draw' || state.stepsLeft !== 1 || state.banked[state.turn] >= 1) return;
     state.banked[state.turn] = 1;
     state.stepsLeft = 0;
@@ -1143,6 +1871,288 @@
       setTimeout(() => {
         if (state.phase === 'roll' && state.turn === 2) rollDice(false);
       }, 520);
+    }
+  }
+
+  function runEngineAITurn() {
+    clearCommercialTimers();
+    if (!isEngineCommercialMode() || !stageB.engineState || state.phase === 'ended' || state.turn !== 2 || state.screen !== 'game') {
+      return;
+    }
+    const cfg = stageB.engineState.config || {};
+    const delay = Math.min(340, Math.max(180, cfg.thinkDelayMs || 260));
+    stageB.aiTimer = setTimeout(() => {
+      stageB.aiTimer = null;
+      const es = stageB.engineState;
+      if (!isEngineCommercialMode() || !es || state.screen !== 'game' || es.phase === 'ended' || es.turn !== 2) return;
+
+      if (es.phase === 'roll') {
+        const rollAct = { type: 'roll', seat: 2 };
+        const out = Engine.applyAction(es, rollAct);
+        if (out && out.ok) {
+          stageB.actionLog.push(rollAct);
+          syncFromEngineState(es, out.events, false);
+        }
+        refreshHUD();
+        if (state.phase === 'ended') {
+          onCommercialMatchEnded();
+        } else if (state.turn === 2 && state.phase === 'draw') {
+          runEngineAITurn();
+        }
+        return;
+      }
+
+      if (es.phase === 'draw') {
+        const mv = Engine.chooseBestMove(es);
+        if (!mv) {
+          Engine.finalizeMatch(es);
+          syncFromEngineState(es, [], false);
+          refreshHUD();
+          onCommercialMatchEnded();
+          return;
+        }
+        const act = Object.assign({ seat: 2 }, mv);
+        const out = Engine.applyAction(es, act);
+        if (out && out.ok) {
+          stageB.actionLog.push(act);
+          syncFromEngineState(es, out.events, false);
+        }
+        refreshHUD();
+        if (state.phase === 'ended') {
+          onCommercialMatchEnded();
+        } else if (state.turn === 2) {
+          runEngineAITurn();
+        }
+      }
+    }, delay);
+  }
+
+  function showPostcardResult(opts) {
+    if (state.screen !== 'game') return;
+    if (dom.resScoreRow) dom.resScoreRow.classList.remove('hidden');
+    if (dom.resRankList) dom.resRankList.classList.add('hidden');
+    if (dom.dailyLbBox) dom.dailyLbBox.classList.add('hidden');
+
+    dom.resWho1.textContent = '你';
+    dom.resWho2.textContent = '对手';
+    dom.resPts1.textContent = String(state.scores[1] || 0);
+    dom.resPts2.textContent = String(state.scores[2] || 0);
+
+    dom.resBadge.textContent = opts.badgeText || '本局结算';
+    dom.resHeadline.textContent = opts.headline || '微光已留在掌心';
+    dom.resSub.textContent = opts.sub || '';
+
+    if (dom.resStamp && dom.resStampVal) {
+      dom.resStampVal.textContent = String(opts.stampScore || 0);
+      dom.resStamp.classList.remove('hidden');
+    }
+    if (dom.resDelta) {
+      dom.resDelta.textContent = `本局 +${opts.stageScore || 0} 分 · 星尘 +${opts.earnedStardust || 0}`;
+      dom.resDelta.classList.remove('hidden');
+    }
+
+    stageB.pendingDoubleBase = Math.max(0, Number(opts.earnedStardust) || 0);
+    if (dom.btnDoubleStar) {
+      const showDouble = stageB.pendingDoubleBase >= 1;
+      dom.btnDoubleStar.classList.toggle('hidden', !showDouble);
+      dom.btnDoubleStar.disabled = false;
+      if (showDouble) trackEvent('ad_icon_show', { placement: 'double_star' });
+    }
+
+    if (dom.btnDailyRetry) {
+      const extraUsed = (stageB.dailyInfo && stageB.dailyInfo.extraUsed) || 0;
+      const maxExtra = (stageB.dailyInfo && stageB.dailyInfo.maxExtra) || 2;
+      const showRetry = opts.mode === 'daily' && extraUsed < maxExtra;
+      dom.btnDailyRetry.classList.toggle('hidden', !showRetry);
+      dom.btnDailyRetry.disabled = false;
+      if (showRetry) trackEvent('ad_icon_show', { placement: 'daily_retry' });
+    }
+
+    if (dom.btnReplaySame) {
+      dom.btnReplaySame.classList.toggle('hidden', opts.mode === 'streak' || opts.mode === 'daily');
+    }
+
+    dom.btnNextAction.textContent = opts.nextBtnText || '继续';
+    dom.resultOverlay.classList.remove('hidden');
+
+    if (adManager && typeof adManager.maybeShowInterstitial === 'function') {
+      adManager.maybeShowInterstitial({
+        totalGamesPlayed: savedProgress.totalGamesPlayed || 0,
+        isFirstDay: savedProgress.firstDayKey === todayBjtKey
+      });
+    }
+  }
+
+  async function onCommercialMatchEnded() {
+    clearCommercialTimers();
+    if (stageB.aiTimer) stageB.aiTimer = null;
+
+    if (state.mode === 'tutorial') {
+      const curStep = stageB.tutorialStep || 1;
+      trackEvent('tutorial_step', { step: curStep, status: 'complete' });
+      sfx.finish(true);
+      if (curStep < 3) {
+        showToast(curStep === 1 ? '点亮成功！围出空心三角形就能收集星光' : '太棒啦！包围邻居就能同化它的星光');
+        setTimeout(() => {
+          if (state.screen === 'game' && state.mode === 'tutorial') {
+            startTutorialMatch(curStep + 1);
+          }
+        }, 450);
+      } else {
+        savedProgress.tutorialDone = true;
+        saveProgress();
+        showToast('教学圆满完成，开启第 1 局闯星之旅！');
+        setTimeout(() => {
+          if (state.screen === 'game' && state.mode === 'tutorial') {
+            startStreakMatch({ restart: false });
+          }
+        }, 500);
+      }
+      return;
+    }
+
+    const es = stageB.engineState;
+    if (!es) return;
+    const won = es.winner === 1;
+    sfx.finish(won);
+    sfx.stamp();
+
+    savedProgress.totalGamesPlayed = (savedProgress.totalGamesPlayed || 0) + 1;
+    saveProgress();
+
+    const usedProps = { rewind: es.rewindsUsed || 0 };
+    const reportedScore = es.commercialScore || 0;
+    const fallbackDust = CollectionCatalog
+      ? CollectionCatalog.calcStardustFromTriangles(es.playerTrisCount || 0, false)
+      : Math.floor((es.playerTrisCount || 0) / 3);
+
+    if (state.mode === 'streak') {
+      trackEvent('stage_end', {
+        runId: stageB.runId,
+        stageNum: stageB.stageNum,
+        won,
+        score: reportedScore
+      });
+
+      let data = {};
+      let canRevive = false;
+      if (Transport && typeof Transport.settleStreak === 'function' && stageB.runId) {
+        try {
+          const res = await Transport.settleStreak({
+            userId: userIdentity.userId,
+            runId: stageB.runId,
+            stageNum: stageB.stageNum,
+            actions: stageB.actionLog,
+            usedProps,
+            reportedScore,
+            pendingRevive: !won && stageB.revivedInStage < 1,
+            _localWon: won
+          });
+          data = (res && res.data) || {};
+          canRevive = Boolean(res && res.ok && data.canRevive);
+        } catch (_) {}
+      }
+
+      if (canRevive) {
+        setTimeout(() => {
+          if (state.screen !== 'game' || state.mode !== 'streak') return;
+          if (dom.rescueSub) {
+            dom.rescueSub.textContent = `当前累计 ${stageB.totalScore} 分 · 第 ${stageB.stageNum} 局`;
+          }
+          if (dom.rescueOverlay) dom.rescueOverlay.classList.remove('hidden');
+          trackEvent('ad_icon_show', { placement: 'revive', stageNum: stageB.stageNum });
+        }, 400);
+        return;
+      }
+
+      const stageVerified = data.verifiedScore != null ? data.verifiedScore : reportedScore;
+      stageB.totalScore = data.totalScore != null ? data.totalScore : (stageB.totalScore + stageVerified);
+      if (data.collection) stageB.collection = data.collection;
+      const earnedStardust = data.earnedStardust != null ? data.earnedStardust : fallbackDust;
+
+      if (won) {
+        const nextStageNum = data.nextStageNum || (stageB.stageNum + 1);
+        const nextSeed = data.nextSeed || ((Math.random() * 0xffffffff) >>> 0 || 1);
+        stageB.pendingNextStage = { stageNum: nextStageNum, seed: nextSeed };
+        stageB.activeRun = {
+          runId: stageB.runId,
+          stageNum: nextStageNum,
+          seed: nextSeed,
+          totalScore: stageB.totalScore,
+          rerolledInStage: 0,
+          revivedInStage: 0
+        };
+        showPostcardResult({
+          mode: 'streak',
+          badgeText: `第 ${stageB.stageNum} 局点亮`,
+          headline: '你点亮了这片星域',
+          sub: `累计 ${stageB.totalScore} 分 · 准备前往第 ${nextStageNum} 局`,
+          stampScore: stageB.totalScore,
+          stageScore: stageVerified,
+          earnedStardust,
+          nextBtnText: `继续第 ${nextStageNum} 局`
+        });
+      } else {
+        stageB.pendingNextStage = null;
+        stageB.activeRun = null;
+        trackEvent('run_end', {
+          runId: stageB.runId,
+          reachedStage: stageB.stageNum,
+          totalScore: stageB.totalScore
+        });
+        const gentle = StreakConfig ? StreakConfig.formatGentleEnding(state.seed, state.stars.length) : '夜色渐深，星光已收好在口袋里';
+        showPostcardResult({
+          mode: 'streak',
+          badgeText: `连胜止步第 ${stageB.stageNum} 局`,
+          headline: gentle,
+          sub: `本轮共累计 ${stageB.totalScore} 分 · 已纳入今日星光榜`,
+          stampScore: stageB.totalScore,
+          stageScore: stageVerified,
+          earnedStardust,
+          nextBtnText: '开启新一轮闯星'
+        });
+      }
+      return;
+    }
+
+    if (state.mode === 'daily') {
+      const dateKey = (stageB.dailyInfo && stageB.dailyInfo.dateKey) || todayBjtKey;
+      let data = {};
+      if (Transport && typeof Transport.settleDailyPuzzle === 'function') {
+        try {
+          const res = await Transport.settleDailyPuzzle({
+            userId: userIdentity.userId,
+            dateKey,
+            actions: stageB.actionLog,
+            usedProps,
+            reportedScore,
+            adToken: stageB.dailyAdToken
+          });
+          data = (res && res.data) || {};
+        } catch (_) {}
+      }
+      if (data.collection) stageB.collection = data.collection;
+      if (stageB.dailyInfo) {
+        if (data.bestScore != null) stageB.dailyInfo.bestScore = data.bestScore;
+        if (data.freeUsed != null) stageB.dailyInfo.freeUsed = data.freeUsed;
+        if (data.extraUsed != null) stageB.dailyInfo.extraUsed = data.extraUsed;
+      }
+      stageB.dailyAdToken = null;
+      const verified = data.verifiedScore != null ? data.verifiedScore : reportedScore;
+      const earnedStardust = data.earnedStardust != null ? data.earnedStardust : fallbackDust;
+      trackEvent('daily_end', { dateKey, won, score: verified, bestScore: data.bestScore ?? verified });
+
+      const gentle = StreakConfig ? StreakConfig.formatGentleEnding(state.seed, state.stars.length) : '今日星光已收存好啦';
+      showPostcardResult({
+        mode: 'daily',
+        badgeText: `每日挑战 · ${dateKey}`,
+        headline: won ? '今日星图点亮成功' : gentle,
+        sub: `今日最佳 ${data.bestScore ?? verified} 分 · 超越 ${data.beatPercent ?? 0}% 观星旅人`,
+        stampScore: verified,
+        stageScore: verified,
+        earnedStardust,
+        nextBtnText: '返回主页'
+      });
     }
   }
 
@@ -1180,6 +2190,14 @@
 
     setTimeout(() => {
       const isPvP = state.mode === 'pvp';
+      if (dom.resStamp) dom.resStamp.classList.add('hidden');
+      if (dom.resDelta) dom.resDelta.classList.add('hidden');
+      if (dom.btnDoubleStar) dom.btnDoubleStar.classList.add('hidden');
+      if (dom.btnDailyRetry) dom.btnDailyRetry.classList.add('hidden');
+      if (dom.btnReplaySame) dom.btnReplaySame.classList.remove('hidden');
+      if (dom.resScoreRow) dom.resScoreRow.classList.remove('hidden');
+      if (dom.resRankList) dom.resRankList.classList.add('hidden');
+
       dom.resWho1.textContent = isPvP ? '赤陶 P1' : '你';
       dom.resWho2.textContent = isPvP ? '松石 P2' : '对手';
       dom.resPts1.textContent = s1;
@@ -1219,9 +2237,9 @@
             : `已掌握全部星图技巧，可向好友发起同图挑战 ${nebulaMsg}`;
           dom.btnNextAction.textContent = hasNext ? `进入${STAGES[state.selectedStageIdx + 1].stepLabel}` : '再玩一局';
         } else {
-          dom.resHeadline.textContent = s1 === s2 ? '平分秋色' : '惜败一筹';
+          dom.resHeadline.textContent = s1 === s2 ? '平分秋色' : '微光已留在掌心';
           dom.resSub.textContent = '提示：回合最后 1 步避免连成 V 字夹角留给对方封口';
-          dom.btnNextAction.textContent = '重新挑战本章';
+          dom.btnNextAction.textContent = '再试一次本章';
         }
       }
 
@@ -1311,24 +2329,28 @@
 
   // --- Challenge Share / Decode ---
   function buildChallengePayload() {
-    const name = (dom.inpChallengerName.value || '星旅人').trim().slice(0, 10);
+    const name = (dom.inpChallengerName.value || userIdentity.nickname || '星旅人').trim().slice(0, 10);
     const stageIdx = state.mode === 'daily' ? 3 : state.selectedStageIdx;
-    const payload = { n: name, s: state.seed, g: stageIdx, p: state.scores[1] };
+    const scoreVal = (isEngineCommercialMode() && stageB.engineState)
+      ? (stageB.engineState.commercialScore || state.scores[1] || 0)
+      : (state.scores[1] || 0);
+    const payload = { n: name, s: state.seed, g: stageIdx, p: scoreVal };
     const code = btoa(encodeURIComponent(JSON.stringify(payload)));
     const baseUrl = window.location.origin + window.location.pathname;
-    const url = `${baseUrl}?c=${code}`;
+    const url = `${baseUrl}?seed=${state.seed}&challengeScore=${scoreVal}&inviter=${encodeURIComponent(name)}&c=${encodeURIComponent(code)}`;
     return {
       name,
-      score: payload.p,
+      score: scoreVal,
       code,
       url,
-      shareText: `我在《第三颗星》星图 #${(state.seed % 10000).toString().padStart(4, '0')} 拿到了 ${payload.p} 分，同一张星图你能超过我吗？\n应战链接：${url}\n挑战口令：STAR-${code}`
+      shareText: `我在《第三颗星》星图 #${(state.seed % 10000).toString().padStart(4, '0')} 拿到了 ${scoreVal} 分，同一张星图你能超过我吗？\n应战链接：${url}\n挑战口令：STAR-${code}`
     };
   }
 
   function parseChallengeInput(raw) {
     if (!raw) return null;
-    let token = raw.trim();
+    const trimmed = raw.trim();
+    let token = trimmed;
     const urlMatch = token.match(/[?&]c=([A-Za-z0-9+/=%_-]+)/);
     if (urlMatch) token = decodeURIComponent(urlMatch[1]);
     const codeMatch = token.match(/STAR-([A-Za-z0-9+/=]+)/);
@@ -1344,10 +2366,29 @@
         };
       }
     } catch (_) {}
+
+    try {
+      const qsMatch = trimmed.match(/\?.*$/) || (/^seed=/.test(trimmed) ? [`?${trimmed}`] : null);
+      if (qsMatch) {
+        const params = new URLSearchParams(qsMatch[0]);
+        if (params.has('seed')) {
+          const seedNum = Number(params.get('seed')) >>> 0;
+          if (seedNum > 0) {
+            return {
+              fromName: String(params.get('inviter') || '好友').slice(0, 10),
+              seed: seedNum,
+              stageIdx: Math.max(0, Math.min(STAGES.length - 1, Number(params.get('stageIdx')) || 2)),
+              targetScore: Number(params.get('challengeScore')) || 0
+            };
+          }
+        }
+      }
+    } catch (_) {}
     return null;
   }
 
   function openShareModal() {
+    trackEvent('share_click', { mode: state.mode, seed: state.seed });
     dom.chalModalBadge.textContent = '同图公平挑战';
     dom.chalModalTitle.textContent = '邀请好友同图对弈';
     dom.chalModalDesc.textContent = '好友打开链接后将面对完全一致的星位与点数池，纯粹比拼策略。';
@@ -1368,9 +2409,10 @@
   }
 
   function exportChallengePoster() {
+    trackEvent('share_click', { mode: state.mode, kind: 'poster', seed: state.seed });
     const info = buildChallengePayload();
     const isNight = savedProgress.theme === 'night';
-    const pw = 720, ph = 1020;
+    const pw = 750, ph = 600;
     const off = document.createElement('canvas');
     off.width = pw; off.height = ph;
     const c = off.getContext('2d');
@@ -1380,65 +2422,75 @@
 
     c.strokeStyle = isNight ? 'rgba(255,255,255,0.12)' : 'rgba(42,39,35,0.14)';
     c.lineWidth = 1.2;
-    c.strokeRect(36, 36, pw - 72, ph - 72);
+    c.strokeRect(24, 24, pw - 48, ph - 48);
 
     c.fillStyle = isNight ? '#9aa0ae' : '#8c8880';
-    c.font = '500 12px "Avenir Next", sans-serif';
+    c.font = '500 11px "Avenir Next", sans-serif';
     c.textAlign = 'center';
-    c.fillText('T H E   T H I R D   S T A R   ·   同 图 挑 战', pw / 2, 90);
+    c.fillText('T H E   T H I R D   S T A R   ·   同 图 挑 战', pw / 2, 58);
 
     c.fillStyle = isNight ? '#edeae4' : '#242830';
-    c.font = '400 28px "Songti SC", "Noto Serif SC", serif';
-    c.fillText(`「${info.name}」在此图取得 ${info.score} 分`, pw / 2, 138);
+    c.font = '400 24px "Songti SC", "Noto Serif SC", serif';
+    c.fillText(`「${info.name}」在此图取得 ${info.score} 分`, pw / 2, 96);
 
-    const areaW = pw - 152, areaH = 580;
-    const sc = Math.min(areaW / state.w, areaH / state.h);
-    const ox = 76 + (areaW - state.w * sc) / 2;
-    const oy = 176 + (areaH - state.h * sc) / 2;
+    const areaW = 310, areaH = 390;
+    const gw = Math.max(1, state.w || 360), gh = Math.max(1, state.h || 480);
+    const sc = Math.min(areaW / gw, areaH / gh);
+    const ox = 56 + (areaW - gw * sc) / 2;
+    const oy = 128 + (areaH - gh * sc) / 2;
 
     c.fillStyle = isNight ? '#192030' : '#fcfbf8';
-    c.fillRect(ox - 14, oy - 14, state.w * sc + 28, state.h * sc + 28);
+    c.fillRect(ox - 10, oy - 10, gw * sc + 20, gh * sc + 20);
     c.strokeStyle = isNight ? 'rgba(255,255,255,0.08)' : 'rgba(42,39,35,0.08)';
-    c.strokeRect(ox - 14, oy - 14, state.w * sc + 28, state.h * sc + 28);
+    c.strokeRect(ox - 10, oy - 10, gw * sc + 20, gh * sc + 20);
 
     c.save();
     c.translate(ox, oy);
     c.scale(sc, sc);
-    c.drawImage(gameCanvas, 0, 0, state.w, state.h);
+    c.drawImage(gameCanvas, 0, 0, gw, gh);
     c.restore();
 
+    const rx = 550;
+    c.textAlign = 'center';
     c.fillStyle = isNight ? '#9aa0ae' : '#6e6c66';
-    c.font = '15px "PingFang SC", sans-serif';
-    c.fillText(`星图编号 #${(state.seed % 10000).toString().padStart(4, '0')}   ·   比分 ${state.scores[1]} : ${state.scores[2]}`, pw / 2, 835);
-
-    c.fillStyle = isNight ? '#e08b67' : '#d46f4d';
-    c.font = '12.5px monospace';
-    c.fillText(`挑战口令：STAR-${info.code.slice(0, 40)}${info.code.length > 40 ? '...' : ''}`, pw / 2, 882);
+    c.font = '14px "PingFang SC", sans-serif';
+    c.fillText(`星图编号 #${(state.seed % 10000).toString().padStart(4, '0')}`, rx, 220);
+    c.fillText(`比分 ${state.scores[1]} : ${state.scores[2]}`, rx, 250);
 
     if ((state.playerCount || 2) > 2 || state.mode === 'room') {
       const standings = Engine ? Engine.computeStandings(state) : [];
-      c.font = '600 18px "Avenir Next", sans-serif';
-      c.textAlign = 'center';
+      c.font = '600 15px "Avenir Next", sans-serif';
       standings.slice(0, 4).forEach((st, idx) => {
         const pal = Engine && Engine.PLAYER_PALETTE && Engine.PLAYER_PALETTE[st.seat];
         c.fillStyle = pal ? (isNight ? pal.night : pal.dawn) : (isNight ? '#edeae4' : '#242830');
-        c.fillText(`#${idx + 1} P${st.seat} · ${st.score} 分`, pw / 2, 760 + idx * 28);
+        c.fillText(`#${idx + 1} P${st.seat} · ${st.score} 分`, rx, 290 + idx * 24);
       });
+    } else {
+      c.fillStyle = isNight ? '#edeae4' : '#242830';
+      c.font = '500 16px "Songti SC", "Noto Serif SC", serif';
+      c.fillText('同一张星图，同一个起点', rx, 315);
+      c.fillStyle = isNight ? '#9aa0ae' : '#8c8880';
+      c.font = '13px "PingFang SC", sans-serif';
+      c.fillText('看看你能围出多少片温柔星光', rx, 344);
     }
+
+    c.fillStyle = isNight ? '#e08b67' : '#d46f4d';
+    c.font = '11.5px monospace';
+    c.fillText(`STAR-${info.code.slice(0, 22)}...`, rx, 420);
 
     c.fillStyle = isNight ? '#687082' : '#9c9890';
     c.font = '12px "Avenir Next", sans-serif';
-    c.fillText('star.qingningji.cn', pw / 2, 944);
+    c.fillText('star.qingningji.cn', pw / 2, 558);
 
     const a = document.createElement('a');
-    a.download = `第三颗星-挑战-${(state.seed % 10000).toString().padStart(4, '0')}.png`;
+    a.download = `第三颗星-战书-${(state.seed % 10000).toString().padStart(4, '0')}.png`;
     a.href = off.toDataURL('image/png');
     a.click();
   }
 
   // --- Pointer / Touch Handling (Unified Local + Room) ---
   function starHit(x, y) {
-    const r = state.mode === 'room'
+    const r = usesCanonicalBoard()
       ? (state.hitRadius || 24)
       : Math.max(25, Math.min(state.w, state.h) * 0.068);
     let best = null, bd = r;
@@ -1470,6 +2522,23 @@
       state.selectedStar = null;
       state.pointer.dragging = false;
       sfx.line();
+      return true;
+    }
+    if (isEngineCommercialMode() && stageB.engineState) {
+      const es = stageB.engineState;
+      const act = { type: 'edge', seat: 1, a, b };
+      const out = Engine.applyAction(es, act);
+      if (!out || !out.ok) return false;
+      stageB.actionLog.push(act);
+      state.selectedStar = null;
+      state.pointer.dragging = false;
+      syncFromEngineState(es, out.events, false);
+      refreshHUD();
+      if (state.phase === 'ended') {
+        onCommercialMatchEnded();
+      } else if (state.turn === 2) {
+        runEngineAITurn();
+      }
       return true;
     }
     return commitEdge(a, b);
@@ -1581,6 +2650,17 @@
 
     if (state.screen === 'game') {
       Renderer.renderPaperBackdrop(ctx, state.w, state.h, state.dpr, isNight);
+      const selThemeId = stageB.collection && stageB.collection.selectedTheme;
+      if (selThemeId && selThemeId !== 'default' && CollectionCatalog) {
+        const tTheme = CollectionCatalog.getThemeById(selThemeId);
+        if (tTheme) {
+          ctx.save();
+          ctx.globalAlpha = isNight ? 0.22 : 0.28;
+          ctx.fillStyle = isNight ? tTheme.nightPaperHex : tTheme.boardPaperHex;
+          ctx.fillRect(0, 0, state.w, state.h);
+          ctx.restore();
+        }
+      }
 
       const tf = getRoomTransform();
       const bnd = boardBounds();
@@ -1669,6 +2749,28 @@
           ctx.beginPath();
           ctx.arc(A.x, A.y, 13 + 1.5 * Math.sin(now * 0.005), 0, Math.PI * 2);
           ctx.arc(B.x, B.y, 13 + 1.5 * Math.sin(now * 0.005), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 3.5 IAA Hint Edge Pulsing Golden Guide
+      if (canAct() && stageB.hintEdge && now < stageB.hintEdge.until) {
+        const ha = state.stars[stageB.hintEdge.a], hb = state.stars[stageB.hintEdge.b];
+        if (ha && hb) {
+          const pulse = 0.55 + 0.35 * Math.sin(now * 0.008);
+          ctx.save();
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = `rgba(218, 175, 82, ${pulse})`;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(ha.x, ha.y);
+          ctx.lineTo(hb.x, hb.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(ha.x, ha.y, 15 + 2 * Math.sin(now * 0.006), 0, Math.PI * 2);
+          ctx.arc(hb.x, hb.y, 15 + 2 * Math.sin(now * 0.006), 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
         }
@@ -1964,20 +3066,58 @@
       }
 
       if (tf) ctx.restore();
+      if (dom.btnHint && !dom.btnHint.disabled && stageB.thinkStartAt > 0 && state.turn === 1 && state.phase === 'draw') {
+        dom.btnHint.classList.toggle('glow', now - stageB.thinkStartAt > 8000);
+      }
+    }
+
+    if (dom.collectionOverlay && !dom.collectionOverlay.classList.contains('hidden') && stageB.colSplash && (now - stageB.colSplash.born < 700)) {
+      if (typeof renderCollectionCanvas === 'function') renderCollectionCanvas(now);
     }
   }
 
+  function escHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[ch]);
+  }
+
   // --- Wire UI Events ---
+  if (dom.homeModeTabs) {
+    dom.homeModeTabs.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sfx.select();
+        stageB.homeMode = getModeTabKey(btn);
+        renderHomePicker();
+        updateHomeCTA();
+      });
+    });
+  }
+
   dom.btnStartJourney.addEventListener('click', () => {
     sfx.select();
     state.challengeInfo = null;
-    startMatch('stage');
+    if (stageB.homeMode === 'streak') {
+      startStreakMatch({ restart: false });
+    } else if (stageB.homeMode === 'tutorial') {
+      startTutorialMatch(1);
+    } else {
+      startMatch('stage');
+    }
   });
+
+  if (dom.btnRestartStreak) {
+    dom.btnRestartStreak.addEventListener('click', () => {
+      sfx.select();
+      state.challengeInfo = null;
+      startStreakMatch({ restart: true });
+    });
+  }
 
   dom.btnDaily.addEventListener('click', () => {
     sfx.select();
     state.challengeInfo = null;
-    startMatch('daily');
+    startDailyV2Match({});
   });
 
   dom.btnPvP.addEventListener('click', () => {
@@ -1993,16 +3133,38 @@
 
   dom.btnBackHome.addEventListener('click', () => {
     sfx.select();
+    clearCommercialTimers();
+    if (
+      state.mode === 'streak' &&
+      stageB.runId &&
+      stageB.engineState &&
+      stageB.engineState.phase !== 'ended' &&
+      Transport &&
+      typeof Transport.saveStreakSnapshot === 'function'
+    ) {
+      Transport.saveStreakSnapshot({
+        userId: userIdentity.userId,
+        runId: stageB.runId,
+        snapshot: { seed: state.seed, stageNum: stageB.stageNum, actionLog: stageB.actionLog }
+      }).catch(() => {});
+    }
     state.screen = 'home';
     dom.gameScreen.classList.add('hidden');
     dom.homeScreen.classList.remove('hidden');
+    refreshHomeMeta();
     renderHomePicker();
     updateHomeCTA();
   });
 
   dom.btnRestart.addEventListener('click', () => {
     sfx.select();
-    if (state.mode === 'challenge' && state.challengeInfo) {
+    if (state.mode === 'streak') {
+      startStreakMatch({ restart: true });
+    } else if (state.mode === 'daily') {
+      startDailyV2Match({});
+    } else if (state.mode === 'tutorial') {
+      startTutorialMatch(1);
+    } else if (state.mode === 'challenge' && state.challengeInfo) {
       startMatch('challenge', state.challengeInfo.seed);
     } else {
       startMatch(state.mode);
@@ -2035,16 +3197,644 @@
     dom.introOverlay.classList.add('hidden');
   });
 
+  // --- Stage B IAA Tools & Modals ---
+  if (dom.btnHint) {
+    dom.btnHint.addEventListener('click', async () => {
+      if (!adManager || adManager.busy || !isEngineCommercialMode() || !stageB.engineState) return;
+      if (state.turn !== 1 || state.phase !== 'draw' || stageB.hintsLeft <= 0) return;
+      if (Date.now() - (stageB.lastHintAt || 0) < 30000) {
+        showToast('灵感星光冷却中，请稍候～');
+        return;
+      }
+      updateCommercialTools();
+      const adRes = await adManager.showRewardAd('hint', { stageNum: stageB.stageNum, mode: state.mode });
+      updateCommercialTools();
+      if (!adRes.success) {
+        showToast(adRes.toast || '完整观看视频即可解锁金色连线灵感');
+        return;
+      }
+      const mv = Engine.chooseBestMove(stageB.engineState, 1.0);
+      if (mv && Number.isInteger(mv.a) && Number.isInteger(mv.b)) {
+        stageB.hintsLeft = Math.max(0, stageB.hintsLeft - 1);
+        stageB.lastHintAt = Date.now();
+        stageB.hintEdge = { a: mv.a, b: mv.b, until: performance.now() + 8000 };
+        sfx.select();
+        showToast(adRes.toast || '已标出金色推荐连线！');
+        refreshHUD();
+      }
+    });
+  }
+
+  if (dom.btnRewind) {
+    dom.btnRewind.addEventListener('click', async () => {
+      const es = stageB.engineState;
+      if (!adManager || adManager.busy || !es || !es._rewindCheckpoint || (es.rewindsUsed || 0) >= 1) return;
+      updateCommercialTools();
+      const adRes = await adManager.showRewardAd('rewind', { stageNum: stageB.stageNum, mode: state.mode });
+      updateCommercialTools();
+      if (!adRes.success) {
+        showToast(adRes.toast || '暂未解锁时光回溯');
+        return;
+      }
+      const act = { type: 'rewind', seat: 1 };
+      const out = Engine.applyAction(es, act);
+      if (out && out.ok) {
+        stageB.actionLog.push(act);
+        sfx.cancel();
+        showToast(adRes.toast || '时光回溯：已回到上一步连线前');
+        syncFromEngineState(es, out.events, false);
+        refreshHUD();
+      }
+    });
+  }
+
+  if (dom.btnRerollStage) {
+    dom.btnRerollStage.addEventListener('click', async () => {
+      if (!adManager || adManager.busy || state.mode !== 'streak' || stageB.stageNum < 3 || stageB.rerolledInStage >= 1 || stageB.actionLog.length > 0) return;
+      updateCommercialTools();
+      const adRes = await adManager.showRewardAd('reroll', { stageNum: stageB.stageNum });
+      updateCommercialTools();
+      if (!adRes.success) {
+        showToast(adRes.toast || '暂未更换星象');
+        return;
+      }
+      if (Transport && typeof Transport.rerollStreakStage === 'function') {
+        const res = await Transport.rerollStreakStage({
+          userId: userIdentity.userId,
+          runId: stageB.runId,
+          adToken: adRes.adToken
+        });
+        if (res && res.ok && res.data && res.data.seed) {
+          stageB.rerolledInStage = 1;
+          stageB.actionLog = [];
+          const es = Engine.createMatchState({ mode: 'streak', stageNum: stageB.stageNum, seed: res.data.seed });
+          syncFromEngineState(es, [], true);
+          refreshHUD();
+          showToast('已为你换上全新星象！');
+        }
+      }
+    });
+  }
+
+  if (dom.btnReviveKeep) {
+    dom.btnReviveKeep.addEventListener('click', async () => {
+      if (!adManager || adManager.busy) return;
+      dom.btnReviveKeep.disabled = true;
+      if (dom.btnDeclineRevive) dom.btnDeclineRevive.disabled = true;
+      const adRes = await adManager.showRewardAd('revive', { stageNum: stageB.stageNum });
+      if (!adRes.success) {
+        dom.btnReviveKeep.disabled = false;
+        if (dom.btnDeclineRevive) dom.btnDeclineRevive.disabled = false;
+        showToast(adRes.toast || '观看视频即可保留当前总分重开本局');
+        return;
+      }
+      if (Transport && typeof Transport.reviveStreak === 'function') {
+        const res = await Transport.reviveStreak({
+          userId: userIdentity.userId,
+          runId: stageB.runId,
+          adToken: adRes.adToken
+        });
+        dom.btnReviveKeep.disabled = false;
+        if (dom.btnDeclineRevive) dom.btnDeclineRevive.disabled = false;
+        if (res && res.ok && res.data && res.data.seed) {
+          if (dom.rescueOverlay) dom.rescueOverlay.classList.add('hidden');
+          stageB.revivedInStage = 1;
+          stageB.actionLog = [];
+          stageB.hintsLeft = 2;
+          stageB.lastHintAt = 0;
+          const es = Engine.createMatchState({ mode: 'streak', stageNum: stageB.stageNum, seed: res.data.seed });
+          syncFromEngineState(es, [], true);
+          refreshHUD();
+          showToast('星光挽留成功，保留总分再试一局！');
+        }
+      }
+    });
+  }
+
+  if (dom.btnDeclineRevive) {
+    dom.btnDeclineRevive.addEventListener('click', async () => {
+      if (dom.rescueOverlay) dom.rescueOverlay.classList.add('hidden');
+      let data = {};
+      if (Transport && typeof Transport.finishStreakLoss === 'function' && stageB.runId) {
+        try {
+          const res = await Transport.finishStreakLoss({ userId: userIdentity.userId, runId: stageB.runId });
+          data = (res && res.data) || {};
+        } catch (_) {}
+      }
+      const es = stageB.engineState;
+      const stageVerified = data.verifiedScore != null ? data.verifiedScore : ((es && es.commercialScore) || 0);
+      stageB.totalScore = data.totalScore != null ? data.totalScore : (stageB.totalScore + stageVerified);
+      if (data.collection) stageB.collection = data.collection;
+      stageB.activeRun = null;
+      stageB.pendingNextStage = null;
+      trackEvent('run_end', {
+        runId: stageB.runId,
+        reachedStage: stageB.stageNum,
+        totalScore: stageB.totalScore
+      });
+      const gentle = StreakConfig ? StreakConfig.formatGentleEnding(state.seed, state.stars.length) : '夜色渐深，星光已收好在口袋里';
+      showPostcardResult({
+        mode: 'streak',
+        badgeText: `连胜止步第 ${stageB.stageNum} 局`,
+        headline: gentle,
+        sub: `本轮共累计 ${stageB.totalScore} 分 · 已纳入今日星光榜`,
+        stampScore: stageB.totalScore,
+        stageScore: stageVerified,
+        earnedStardust: data.earnedStardust != null ? data.earnedStardust : 0,
+        nextBtnText: '开启新一轮闯星'
+      });
+    });
+  }
+
+  if (dom.btnDoubleStar) {
+    dom.btnDoubleStar.addEventListener('click', async () => {
+      if (!adManager || adManager.busy || !(stageB.pendingDoubleBase >= 1)) return;
+      dom.btnDoubleStar.disabled = true;
+      const adRes = await adManager.showRewardAd('double_star', { base: stageB.pendingDoubleBase });
+      if (!adRes.success) {
+        dom.btnDoubleStar.disabled = false;
+        showToast(adRes.toast || '暂未获得双倍星尘');
+        return;
+      }
+      if (Transport && typeof Transport.collectionAction === 'function') {
+        const res = await Transport.collectionAction({
+          userId: userIdentity.userId,
+          action: 'double_star',
+          baseStardust: stageB.pendingDoubleBase,
+          adToken: adRes.adToken
+        });
+        if (res && res.data && res.data.collection) {
+          stageB.collection = res.data.collection;
+        } else if (stageB.collection) {
+          stageB.collection.stardust = (stageB.collection.stardust || 0) + stageB.pendingDoubleBase;
+        }
+      }
+      if (dom.resDelta) {
+        dom.resDelta.textContent = `${dom.resDelta.textContent}（额外 ×2 已入账）`;
+      }
+      dom.btnDoubleStar.classList.add('hidden');
+      stageB.pendingDoubleBase = 0;
+      showToast('双倍水彩星尘已收入我的星空！');
+      refreshHomeMeta();
+    });
+  }
+
+  if (dom.btnDailyRetry) {
+    dom.btnDailyRetry.addEventListener('click', () => {
+      sfx.select();
+      dom.resultOverlay.classList.add('hidden');
+      startDailyV2Match({});
+    });
+  }
+
+  // --- Starlight Leaderboards Modal ---
+  async function loadLeaderboardView(type) {
+    stageB.lbType = type === 'weekly' ? 'weekly' : 'daily';
+    if (dom.lbTabs) {
+      dom.lbTabs.querySelectorAll('[data-lb-type]').forEach((tab) => {
+        tab.classList.toggle('active', tab.dataset.lbType === stageB.lbType);
+      });
+    }
+    if (dom.inpLbNick) dom.inpLbNick.value = userIdentity.nickname || '星旅人';
+    if (dom.lbList) dom.lbList.innerHTML = '<div class="daily-lb-row"><span>星光名录翻阅中…</span><span>—</span></div>';
+
+    if (!Transport || typeof Transport.fetchLeaderboard !== 'function') return;
+    try {
+      const board = await Transport.fetchLeaderboard(stageB.lbType, userIdentity.userId);
+      const top = (board && Array.isArray(board.top)) ? board.top : [];
+      if (dom.lbList) {
+        if (!top.length) {
+          dom.lbList.innerHTML = '<div class="daily-lb-row"><span>今日榜单虚位以待，快来点亮第一颗星吧</span><span>—</span></div>';
+        } else {
+          dom.lbList.innerHTML = top.map((row) => {
+            const isMe = row.userId === userIdentity.userId;
+            return `
+              <div class="daily-lb-row ${isMe ? 'me' : ''}">
+                <span>#${row.rank} ${escHtml(row.nickname || '星旅人')}${isMe ? ' (我)' : ''}</span>
+                <span>${row.score} 分</span>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+      if (dom.lbMeBar && board && board.me) {
+        dom.lbMeBar.textContent = board.me.rank > 0
+          ? `我的排名：第 ${board.me.rank} / ${board.me.totalPlayers} 名 · 最高 ${board.me.bestScore} 分`
+          : `我的排名：暂未上榜（共 ${board.me.totalPlayers || 0} 位星旅人）`;
+      }
+    } catch (_) {}
+  }
+
+  if (dom.btnLeaderboard) {
+    dom.btnLeaderboard.addEventListener('click', () => {
+      sfx.select();
+      if (dom.leaderboardOverlay) dom.leaderboardOverlay.classList.remove('hidden');
+      loadLeaderboardView(stageB.lbType || 'daily');
+    });
+  }
+  if (dom.lbTabs) {
+    dom.lbTabs.querySelectorAll('[data-lb-type]').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        sfx.select();
+        loadLeaderboardView(tab.dataset.lbType);
+      });
+    });
+  }
+  if (dom.btnSaveNick) {
+    dom.btnSaveNick.addEventListener('click', async () => {
+      const rawNick = dom.inpLbNick ? dom.inpLbNick.value.trim() : '';
+      if (!rawNick) {
+        if (dom.lbMeBar) dom.lbMeBar.textContent = '请输入温柔的观星昵称哦';
+        showToast('请输入温柔的观星昵称哦');
+        return;
+      }
+      if (!Transport || typeof Transport.updateNickname !== 'function') return;
+      const res = await Transport.updateNickname(userIdentity.userId, rawNick);
+      if (!res || !res.ok) {
+        if (dom.lbMeBar) dom.lbMeBar.textContent = '昵称包含受限词或格式不符，换个名字试试吧';
+        showToast('昵称包含受限词或格式不符，换个名字试试吧');
+        return;
+      }
+      if (res.user && res.user.nickname) {
+        userIdentity.nickname = res.user.nickname;
+        if (Adapter && typeof Adapter.setNickname === 'function') Adapter.setNickname(userIdentity.nickname);
+      }
+      showToast('观星昵称已保存');
+      await loadLeaderboardView(stageB.lbType || 'daily');
+      if (dom.lbMeBar) dom.lbMeBar.textContent = `${dom.lbMeBar.textContent} · 观星昵称已保存`;
+      refreshHomeMeta();
+    });
+  }
+  if (dom.btnCloseLb) {
+    dom.btnCloseLb.addEventListener('click', () => {
+      sfx.select();
+      if (dom.leaderboardOverlay) dom.leaderboardOverlay.classList.add('hidden');
+    });
+  }
+
+  // --- My Starlight Collection Modal ---
+  function renderCollectionCanvas(nowTs) {
+    const canvas = dom.collectionCanvas;
+    if (!canvas || !CollectionCatalog) return;
+    const theme = CollectionCatalog.getThemeById(stageB.colThemeId || 'spring_kite');
+    const col = stageB.collection || { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
+    const litSet = new Set((col.litByTheme && col.litByTheme[theme.id]) || []);
+    const isNight = savedProgress.theme === 'night';
+    const now = typeof nowTs === 'number' ? nowTs : performance.now();
+
+    const w = 320, h = 240;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const c = canvas.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    c.fillStyle = isNight ? theme.nightPaperHex : theme.boardPaperHex;
+    c.fillRect(0, 0, w, h);
+
+    // Draw constellation lines
+    for (const [ia, ib] of theme.lines) {
+      const A = theme.stars[ia], B = theme.stars[ib];
+      if (!A || !B) continue;
+      const bothLit = litSet.has(ia) && litSet.has(ib);
+      c.save();
+      c.strokeStyle = bothLit ? theme.accentHex : (isNight ? 'rgba(255,255,255,0.16)' : 'rgba(120,114,106,0.22)');
+      c.lineWidth = bothLit ? 1.8 : 1.0;
+      if (!bothLit) c.setLineDash([3, 4]);
+      c.beginPath();
+      c.moveTo(A.x * w, A.y * h);
+      c.lineTo(B.x * w, B.y * h);
+      c.stroke();
+      c.restore();
+    }
+
+    // Active watercolor blooming ripple on click
+    if (stageB.colSplash && stageB.colSplash.themeId === theme.id) {
+      const p = (now - stageB.colSplash.born) / 700;
+      if (p >= 0 && p < 1) {
+        const r = 10 + p * 44;
+        const grad = c.createRadialGradient(stageB.colSplash.x, stageB.colSplash.y, 2, stageB.colSplash.x, stageB.colSplash.y, r);
+        grad.addColorStop(0, `rgba(${theme.washRgb}, ${(1 - p) * 0.5})`);
+        grad.addColorStop(1, `rgba(${theme.washRgb}, 0)`);
+        c.fillStyle = grad;
+        c.beginPath();
+        c.arc(stageB.colSplash.x, stageB.colSplash.y, r, 0, Math.PI * 2);
+        c.fill();
+      } else if (p >= 1) {
+        stageB.colSplash = null;
+      }
+    }
+
+    // Draw 24 stars
+    for (const st of theme.stars) {
+      const sx = st.x * w;
+      const sy = st.y * h;
+      const lit = litSet.has(st.idx);
+      c.save();
+      if (lit) {
+        c.fillStyle = `rgba(${theme.washRgb}, 0.25)`;
+        c.beginPath();
+        c.arc(sx, sy, 10, 0, Math.PI * 2);
+        c.fill();
+
+        c.fillStyle = theme.accentHex;
+        c.beginPath();
+        c.arc(sx, sy, 4.8, 0, Math.PI * 2);
+        c.fill();
+      } else {
+        c.setLineDash([2, 2.5]);
+        c.strokeStyle = isNight ? 'rgba(244,232,193,0.42)' : 'rgba(120,114,106,0.48)';
+        c.lineWidth = 1.2;
+        c.beginPath();
+        c.arc(sx, sy, 5.2, 0, Math.PI * 2);
+        c.stroke();
+      }
+      c.restore();
+    }
+  }
+
+  function renderCollectionUI() {
+    if (!CollectionCatalog) return;
+    const themes = CollectionCatalog.COLLECTION_THEMES;
+    if (!stageB.colThemeId) stageB.colThemeId = themes[0].id;
+    const theme = CollectionCatalog.getThemeById(stageB.colThemeId);
+    const col = stageB.collection || { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
+    const lit = (col.litByTheme && col.litByTheme[theme.id]) || [];
+    const trial = (col.skinTrials && col.skinTrials[theme.id]) || {};
+    const unlocked = lit.length >= 24 || Boolean(trial.unlocked) || (trial.trialUntil && trial.trialUntil > Date.now());
+    const isApplied = col.selectedTheme === theme.id;
+
+    if (dom.colStardust) dom.colStardust.textContent = String(col.stardust || 0);
+    if (dom.colThemeTitle) dom.colThemeTitle.textContent = theme.title;
+    if (dom.colThemeSub) dom.colThemeSub.textContent = theme.subtitle;
+    if (dom.colHintText) {
+      dom.colHintText.textContent = lit.length >= 24
+        ? `已全部点亮（24/24），解锁「${theme.frameName}」`
+        : `轻触虚线星点注入水彩点亮（进度 ${lit.length}/24）`;
+    }
+
+    if (dom.colTabs) {
+      dom.colTabs.innerHTML = themes.map((t) => {
+        const cnt = (col.litByTheme && col.litByTheme[t.id] && col.litByTheme[t.id].length) || 0;
+        return `<button class="col-tab ${t.id === theme.id ? 'active' : ''}" data-theme-id="${t.id}">${t.title} (${cnt}/24)</button>`;
+      }).join('');
+      dom.colTabs.querySelectorAll('[data-theme-id]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          sfx.select();
+          stageB.colThemeId = btn.dataset.themeId;
+          stageB.colSplash = null;
+          renderCollectionUI();
+        });
+      });
+    }
+
+    if (dom.btnSkinTry) {
+      const viewsLeft = Math.max(0, 5 - (trial.count || 0));
+      dom.btnSkinTry.textContent = (lit.length >= 24 || trial.unlocked)
+        ? '已永久解锁纸纹'
+        : `试用 24h (${trial.count || 0}/5 永久)`;
+      dom.btnSkinTry.disabled = Boolean(lit.length >= 24 || trial.unlocked || (adManager && adManager.busy));
+      dom.btnSkinTry.dataset.viewsLeft = String(viewsLeft);
+    }
+    if (dom.btnApplyTheme) {
+      dom.btnApplyTheme.textContent = isApplied ? '正在使用此纸纹' : '设为棋盘纸纹';
+      dom.btnApplyTheme.disabled = !unlocked || isApplied;
+    }
+    if (dom.btnExportAlbumPoster) {
+      dom.btnExportAlbumPoster.classList.toggle('hidden', lit.length < 24);
+    }
+    renderCollectionCanvas(performance.now());
+  }
+
+  async function openCollectionModal() {
+    if (dom.collectionOverlay) dom.collectionOverlay.classList.remove('hidden');
+    if (CollectionCatalog && !stageB.colThemeId) {
+      stageB.colThemeId = CollectionCatalog.COLLECTION_THEMES[0].id;
+    }
+    renderCollectionUI();
+    if (Transport && typeof Transport.fetchCollection === 'function') {
+      try {
+        const col = await Transport.fetchCollection(userIdentity.userId);
+        if (col) {
+          stageB.collection = col;
+          renderCollectionUI();
+        }
+      } catch (_) {}
+    }
+  }
+
+  if (dom.btnCollection) {
+    dom.btnCollection.addEventListener('click', () => {
+      sfx.select();
+      openCollectionModal();
+    });
+  }
+
+  if (dom.collectionCanvas) {
+    dom.collectionCanvas.addEventListener('click', async (ev) => {
+      if (!CollectionCatalog) return;
+      const rect = dom.collectionCanvas.getBoundingClientRect();
+      const x = ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 320;
+      const y = ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 240;
+      const theme = CollectionCatalog.getThemeById(stageB.colThemeId);
+      let best = null, bd = 18;
+      for (const st of theme.stars) {
+        const d = Math.hypot(st.x * 320 - x, st.y * 240 - y);
+        if (d < bd) { bd = d; best = st; }
+      }
+      if (!best) return;
+      const lit = (stageB.collection.litByTheme && stageB.collection.litByTheme[theme.id]) || [];
+      if (lit.includes(best.idx)) {
+        showToast('这颗星星已经点亮啦');
+        return;
+      }
+      if ((stageB.collection.stardust || 0) < 1) {
+        showToast('星尘不足啦，围出每 3 个三角形即可获得 1 点星尘～');
+        return;
+      }
+      if (Transport && typeof Transport.collectionAction === 'function') {
+        const res = await Transport.collectionAction({
+          userId: userIdentity.userId,
+          action: 'light_star',
+          themeId: theme.id,
+          starIdx: best.idx
+        });
+        if (!res || !res.ok) {
+          showToast('星尘不足，去闯一局收集星光吧');
+          return;
+        }
+        if (res.data && res.data.collection) {
+          stageB.collection = res.data.collection;
+        } else {
+          stageB.collection.stardust = Math.max(0, (stageB.collection.stardust || 0) - 1);
+          stageB.collection.litByTheme = stageB.collection.litByTheme || {};
+          stageB.collection.litByTheme[theme.id] = [...lit, best.idx].sort((a, b) => a - b);
+        }
+        stageB.colSplash = { themeId: theme.id, x: best.x * 320, y: best.y * 240, born: performance.now(), color: theme.washRgb };
+        sfx.claim(2, true);
+        haptic('medium');
+        renderCollectionUI();
+        refreshHomeMeta();
+        if (res.data && res.data.justCompleted) {
+          showToast(`整套「${theme.title}」点亮完毕！解锁 9:16 海报生成`);
+        }
+      }
+    });
+  }
+
+  if (dom.btnSkinTry) {
+    dom.btnSkinTry.addEventListener('click', async () => {
+      if (!adManager || adManager.busy || !CollectionCatalog) return;
+      const theme = CollectionCatalog.getThemeById(stageB.colThemeId);
+      dom.btnSkinTry.disabled = true;
+      const adRes = await adManager.showRewardAd('skin_try', { themeId: theme.id });
+      if (!adRes.success) {
+        renderCollectionUI();
+        showToast(adRes.toast || '完整观看视频即可解锁 24 小时主题试用');
+        return;
+      }
+      if (Transport && typeof Transport.collectionAction === 'function') {
+        const res = await Transport.collectionAction({
+          userId: userIdentity.userId,
+          action: 'skin_try',
+          themeId: theme.id,
+          adToken: adRes.adToken
+        });
+        if (res && res.ok) {
+          if (res.data && res.data.collection) {
+            stageB.collection = res.data.collection;
+          } else {
+            stageB.collection.selectedTheme = theme.id;
+            stageB.collection.skinTrials = stageB.collection.skinTrials || {};
+            const prev = stageB.collection.skinTrials[theme.id] || { count: 0 };
+            const nc = (prev.count || 0) + 1;
+            stageB.collection.skinTrials[theme.id] = { count: nc, trialUntil: Date.now() + 24 * 3600 * 1000, unlocked: nc >= 5 };
+          }
+          showToast((res.data && res.data.unlocked) ? `已永久解锁「${theme.title}」棋盘纸纹！` : `已开启「${theme.title}」24 小时试穿并应用！`);
+          renderCollectionUI();
+          refreshHomeMeta();
+        }
+      }
+    });
+  }
+
+  if (dom.btnApplyTheme) {
+    dom.btnApplyTheme.addEventListener('click', async () => {
+      if (!CollectionCatalog) return;
+      const theme = CollectionCatalog.getThemeById(stageB.colThemeId);
+      if (Transport && typeof Transport.collectionAction === 'function') {
+        const res = await Transport.collectionAction({
+          userId: userIdentity.userId,
+          action: 'select_theme',
+          themeId: theme.id
+        });
+        if (!res || !res.ok) {
+          showToast('需集齐 24 颗星或开启试穿后才可用作棋盘纸纹哦');
+          return;
+        }
+        if (res.data && res.data.collection) {
+          stageB.collection = res.data.collection;
+        } else {
+          stageB.collection.selectedTheme = theme.id;
+        }
+        sfx.select();
+        showToast(`已切换棋盘纸纹：${theme.title}`);
+        renderCollectionUI();
+      }
+    });
+  }
+
+  if (dom.btnExportAlbumPoster) {
+    dom.btnExportAlbumPoster.addEventListener('click', () => {
+      if (!CollectionCatalog) return;
+      trackEvent('share_click', { mode: 'collection', themeId: stageB.colThemeId });
+      const theme = CollectionCatalog.getThemeById(stageB.colThemeId);
+      const isNight = savedProgress.theme === 'night';
+      const pw = 720, ph = 1280;
+      const off = document.createElement('canvas');
+      off.width = pw; off.height = ph;
+      const c = off.getContext('2d');
+      c.fillStyle = isNight ? theme.nightPaperHex : theme.boardPaperHex;
+      c.fillRect(0, 0, pw, ph);
+      c.strokeStyle = isNight ? 'rgba(255,255,255,0.16)' : 'rgba(42,39,35,0.16)';
+      c.lineWidth = 2;
+      c.strokeRect(36, 36, pw - 72, ph - 72);
+
+      c.textAlign = 'center';
+      c.fillStyle = theme.accentHex;
+      c.font = '600 18px "Avenir Next", sans-serif';
+      c.fillText('T H E   T H I R D   S T A R   ·   星 光 图 鉴', pw / 2, 120);
+      c.fillStyle = isNight ? '#F4E8C1' : '#3E3833';
+      c.font = '400 48px "Songti SC", "Noto Serif SC", serif';
+      c.fillText(theme.title, pw / 2, 200);
+      c.font = '400 22px "PingFang SC", sans-serif';
+      c.fillStyle = isNight ? '#9aa0ae' : '#7A7269';
+      c.fillText(theme.subtitle, pw / 2, 252);
+
+      const cx0 = 80, cy0 = 330, cw = 560, ch = 560;
+      for (const [ia, ib] of theme.lines) {
+        const A = theme.stars[ia], B = theme.stars[ib];
+        c.strokeStyle = theme.accentHex;
+        c.lineWidth = 2.4;
+        c.beginPath();
+        c.moveTo(cx0 + A.x * cw, cy0 + A.y * ch);
+        c.lineTo(cx0 + B.x * cw, cy0 + B.y * ch);
+        c.stroke();
+      }
+      for (const st of theme.stars) {
+        c.fillStyle = theme.accentHex;
+        c.beginPath();
+        c.arc(cx0 + st.x * cw, cy0 + st.y * ch, 8, 0, Math.PI * 2);
+        c.fill();
+      }
+
+      c.fillStyle = isNight ? '#F4E8C1' : '#3E3833';
+      c.font = '500 24px "PingFang SC", sans-serif';
+      c.fillText(`观星人：${userIdentity.nickname || '星旅人'}`, pw / 2, 1020);
+      c.fillStyle = isNight ? '#9aa0ae' : '#8A8178';
+      c.font = '18px "PingFang SC", sans-serif';
+      c.fillText(`24 颗星已全部点亮 · 解锁「${theme.frameName}」`, pw / 2, 1070);
+      c.fillText('第三颗星 · 慢慢来，把温柔留在指尖', pw / 2, 1180);
+
+      const a = document.createElement('a');
+      a.download = `第三颗星-图鉴-${theme.title}.png`;
+      a.href = off.toDataURL('image/png');
+      a.click();
+      showToast('9:16 纪念海报已保存！');
+    });
+  }
+
+  if (dom.btnCloseCol) {
+    dom.btnCloseCol.addEventListener('click', () => {
+      sfx.select();
+      if (dom.collectionOverlay) dom.collectionOverlay.classList.add('hidden');
+    });
+  }
+
   dom.btnNextAction.addEventListener('click', () => {
     sfx.select();
     dom.resultOverlay.classList.add('hidden');
+    if (state.mode === 'streak') {
+      if (stageB.pendingNextStage) {
+        stageB.stageNum = stageB.pendingNextStage.stageNum;
+        stageB.pendingNextStage = null;
+        startStreakMatch({ restart: false });
+      } else {
+        startStreakMatch({ restart: true });
+      }
+      return;
+    }
     if (state.mode === 'challenge' && state.challengeInfo) {
       startMatch('challenge', state.challengeInfo.seed);
     } else if (state.mode === 'daily') {
       state.screen = 'home';
       dom.gameScreen.classList.add('hidden');
       dom.homeScreen.classList.remove('hidden');
+      refreshHomeMeta();
       renderHomePicker();
+      updateHomeCTA();
     } else if (state.mode === 'pvp') {
       startMatch('pvp');
     } else {
@@ -2540,7 +4330,30 @@
     }
   }, true);
 
-  window.__tsDebug = { getState: () => state };
+  if (Adapter && typeof Adapter.onHide === 'function') {
+    Adapter.onHide(() => {
+      if (
+        state.screen === 'game' &&
+        state.mode === 'streak' &&
+        stageB.runId &&
+        stageB.engineState &&
+        stageB.engineState.phase !== 'ended' &&
+        Transport &&
+        typeof Transport.saveStreakSnapshot === 'function'
+      ) {
+        Transport.saveStreakSnapshot({
+          userId: userIdentity.userId,
+          runId: stageB.runId,
+          snapshot: { seed: state.seed, stageNum: stageB.stageNum, actionLog: stageB.actionLog }
+        }).catch(() => {});
+      }
+      if (eventTracker && typeof eventTracker.flush === 'function') {
+        eventTracker.flush();
+      }
+    });
+  }
+
+  window.__tsDebug = { getState: () => state, getStageB: () => stageB, adManager };
 
   window.addEventListener('resize', resizeAll);
 
@@ -2551,6 +4364,13 @@
   renderHomePicker();
   updateHomeCTA();
   requestAnimationFrame(loop);
+
+  trackEvent('app_launch', {
+    firstDayKey: savedProgress.firstDayKey,
+    totalGamesPlayed: savedProgress.totalGamesPlayed || 0
+  });
+  refreshHomeMeta();
+  trackEvent('first_screen_ready', { homeMode: stageB.homeMode });
 
   const urlParams = new URLSearchParams(window.location.search);
   const urlRoom = (urlParams.get('room') || '').trim().toUpperCase();
@@ -2564,6 +4384,7 @@
     if (urlChallenge) {
       state.challengeInfo = urlChallenge;
       state.selectedStageIdx = urlChallenge.stageIdx;
+      trackEvent('share_enter', { seed: urlChallenge.seed, inviter: urlChallenge.fromName });
       startMatch('challenge', urlChallenge.seed);
     }
   }

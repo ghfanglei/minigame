@@ -65,6 +65,25 @@
       <symbol id="ico-spark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 3c.6 4.8 4.2 8.4 9 9-4.8.6-8.4 4.2-9 9-.6-4.8-4.2-8.4-9-9 4.8-.6 8.4-4.2 9-9Z" fill="currentColor" fill-opacity="0.14"/>
       </symbol>
+      <symbol id="ico-trophy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M7 4.5h10v5a5 5 0 0 1-10 0v-5Z" fill="currentColor" fill-opacity="0.14"/>
+        <path d="M7 6H4.5a1.5 1.5 0 0 0-1.5 1.5v1A3 3 0 0 0 6 11.5h1M17 6h2.5A1.5 1.5 0 0 1 21 7.5v1a3 3 0 0 1-3 3h-1"/>
+        <path d="M12 14.5v4M8.5 19.5h7"/>
+      </symbol>
+      <symbol id="ico-album" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="4" y="3.5" width="16" height="17" rx="2.5" fill="currentColor" fill-opacity="0.12"/>
+        <path d="M8 3.5v17M14 9l1 2.2 2.3.3-1.7 1.6.4 2.4-2-1.1-2 1.1.4-2.4-1.7-1.6 2.3-.3L14 9Z"/>
+      </symbol>
+      <symbol id="ico-bulb" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M9 17.5h6M10 20.5h4" />
+        <path d="M12 3.5a6 6 0 0 0-3.8 10.6c.7.6 1.2 1.5 1.3 2.4h5c.1-.9.6-1.8 1.3-2.4A6 6 0 0 0 12 3.5Z" fill="currentColor" fill-opacity="0.16"/>
+      </symbol>
+      <symbol id="ico-hourglass" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.5 4h11M6.5 20h11M8 4v3.2a4 4 0 0 0 1.8 3.3L12 12l2.2-1.5A4 4 0 0 0 16 7.2V4M8 20v-3.2a4 4 0 0 1 1.8-3.3L12 12l2.2 1.5a4 4 0 0 1 1.8 3.3V20" fill="currentColor" fill-opacity="0.12"/>
+      </symbol>
+      <symbol id="ico-shuffle" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M16 4h4v4M4 18l16-14M16 20h4v-4M4 6l5 5M15 15l5 5"/>
+      </symbol>
     </defs>
   </svg>
 
@@ -74,14 +93,27 @@
     <!-- ================= SCREEN 1: HOME / TITLE ================= -->
     <section class="screen" id="homeScreen">
       <div class="home-top">
-        <button class="icon-chip" id="btnTheme" title="切换日间/夜间模式">
-          <svg class="svg-ico"><use id="useHomeTheme" href="#ico-sun"/></svg>
-          <span id="lblHomeTheme">晨曦</span>
-        </button>
-        <button class="icon-chip" id="btnHomeSound" title="音效开关">
-          <svg class="svg-ico"><use id="useHomeSound" href="#ico-sound-on"/></svg>
-          <span id="lblHomeSound">音效</span>
-        </button>
+        <div class="home-top-left">
+          <button class="icon-chip" id="btnLeaderboard" title="星光榜">
+            <svg class="svg-ico"><use href="#ico-trophy"/></svg>
+            <span>星光榜</span>
+          </button>
+          <button class="icon-chip" id="btnCollection" title="我的星空">
+            <svg class="svg-ico"><use href="#ico-album"/></svg>
+            <span>星空</span>
+            <span class="chip-dust hidden" id="lblHomeDust">0</span>
+          </button>
+        </div>
+        <div class="home-top-right">
+          <button class="icon-chip" id="btnTheme" title="切换日间/夜间模式">
+            <svg class="svg-ico"><use id="useHomeTheme" href="#ico-sun"/></svg>
+            <span id="lblHomeTheme">晨曦</span>
+          </button>
+          <button class="icon-chip" id="btnHomeSound" title="音效开关">
+            <svg class="svg-ico"><use id="useHomeSound" href="#ico-sound-on"/></svg>
+            <span id="lblHomeSound">音效</span>
+          </button>
+        </div>
       </div>
 
       <div class="hero">
@@ -91,17 +123,26 @@
         <div class="hero-en">THE THIRD STAR</div>
         <h1 class="hero-title">第三颗星</h1>
         <p class="hero-sub">连点成线 · 围出三角 · 慢慢来～</p>
+        <div class="hero-honor hidden" id="heroHonorBadge"></div>
       </div>
 
-      <!-- Stage Selector Strip + Action Deck -->
+      <!-- Home Mode Switcher + Stage Picker + Action Deck -->
       <div class="home-deck">
-        <div class="stage-picker" id="stagePicker"></div>
+        <div class="home-mode-tabs" id="homeModeTabs">
+          <button class="home-mode-tab active" data-home-mode="streak">连胜闯星</button>
+          <button class="home-mode-tab" data-home-mode="tutorial">新手 3 关</button>
+          <button class="home-mode-tab" data-home-mode="stages">章节练习</button>
+        </div>
+
+        <div class="stage-picker hidden" id="stagePicker"></div>
 
         <div class="home-actions">
           <button class="cta-primary" id="btnStartJourney">
-            <span class="cta-main" id="startBtnTitle">进入第一章 · 初识</span>
-            <span class="cta-sub" id="startBtnSub">8 颗星 · 10 秒上手基础连线</span>
+            <span class="cta-main" id="startBtnTitle">连胜闯星 · 冲刺星光榜</span>
+            <span class="cta-sub" id="startBtnSub">无尽递增 · 每 3 个三角积 1 点星尘</span>
           </button>
+
+          <button class="text-link hidden" id="btnRestartStreak">重新开始一轮连胜</button>
 
           <div class="cta-row">
             <button class="cta-secondary" id="btnDaily">
@@ -166,11 +207,33 @@
       <!-- Interactive Star Stage -->
       <main class="board-wrap">
         <canvas id="gameCanvas"></canvas>
+
+        <div class="rival-capsule hidden" id="rivalCapsule"></div>
+
+        <div class="stage-preview-bar hidden" id="stagePreviewBar">
+          <span id="lblStagePreviewText">星象：标准星图</span>
+          <button class="preview-reroll-btn hidden" id="btnRerollStage">
+            <svg class="svg-ico sm"><use href="#ico-shuffle"/></svg>
+            <span>换个星象</span>
+          </button>
+        </div>
+
+        <div class="iaa-tools hidden" id="iaaTools">
+          <button class="iaa-tool-btn stamp-btn" id="btnRewind" title="星光回溯">
+            <svg class="svg-ico"><use href="#ico-hourglass"/></svg>
+            <span>回溯</span>
+          </button>
+          <button class="iaa-tool-btn" id="btnHint" title="灵感星光">
+            <svg class="svg-ico"><use href="#ico-bulb"/></svg>
+            <span>灵感</span>
+          </button>
+        </div>
+
         <div class="coach-bar" id="coachBar">轻触下方骰子，抽取本轮连线步数</div>
         <div class="unlock-toast hidden" id="unlockToast"></div>
       </main>
 
-      <!-- Progressive Action Footer (Symmetric 3-column grid so main button stays dead-center) -->
+      <!-- Progressive Action Footer -->
       <footer class="action-bar">
         <button class="tool-pill slot-hidden" id="btnReroll">
           <div class="tool-head">
@@ -205,12 +268,35 @@
       </div>
     </div>
 
-    <!-- ================= MODAL: RESULT & CHALLENGE ================= -->
+    <!-- ================= MODAL: GENTLE RESCUE (NEAR-LOSS REVIVE) ================= -->
+    <div class="overlay hidden" id="rescueOverlay">
+      <div class="sheet-card rescue-sheet">
+        <div class="washi-tape left"></div>
+        <div class="washi-tape right"></div>
+        <div class="sheet-badge">星光挽留</div>
+        <h3 class="sheet-title" id="rescueTitle">今夜的连胜还在微亮中</h3>
+        <p class="sheet-desc" id="rescueSub">当前累计 0 分 · 第 1 局</p>
+        <div class="res-actions">
+          <button class="cta-primary compact rescue-gold-btn" id="btnReviveKeep">保留当前连胜与总分，重开本局</button>
+          <button class="text-link" id="btnDeclineRevive">先这样吧，收下今夜星光</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= MODAL: POSTCARD RESULT & CHALLENGE ================= -->
     <div class="overlay hidden" id="resultOverlay">
-      <div class="sheet-card result-sheet">
+      <div class="sheet-card result-sheet postcard-sheet">
+        <div class="washi-tape left"></div>
+        <div class="washi-tape right"></div>
+        <div class="res-stamp hidden" id="resStamp">
+          <span class="stamp-label">观星印记</span>
+          <span class="stamp-val" id="resStampVal">0</span>
+        </div>
+
         <div class="sheet-badge" id="resBadge">第 1 关完成</div>
         <h2 class="res-headline" id="resHeadline">你赢下了这片星图</h2>
         <p class="res-sub" id="resSub"></p>
+        <div class="res-delta hidden" id="resDelta"></div>
 
         <div class="res-score-row" id="resScoreRow">
           <div class="res-box p1">
@@ -236,11 +322,13 @@
         </div>
 
         <div class="res-actions">
+          <button class="cta-secondary accent hidden" id="btnDoubleStar">双倍水彩注入（本局星尘 ×2）</button>
           <button class="cta-primary compact" id="btnNextAction">继续下一关</button>
+          <button class="cta-secondary hidden" id="btnDailyRetry">再战今日星图</button>
           <div class="cta-row">
             <button class="cta-secondary accent" id="btnShareChallenge">
               <svg class="svg-ico sm"><use href="#ico-share"/></svg>
-              <span>发起同图挑战</span>
+              <span>递一张星图战书</span>
             </button>
             <button class="cta-secondary" id="btnReplaySame">重玩本局</button>
           </div>
@@ -263,7 +351,7 @@
           <div class="code-preview" id="txtSharePreview"></div>
           <div class="cta-row">
             <button class="cta-primary compact" id="btnCopyChallenge">复制挑战链接</button>
-            <button class="cta-secondary compact" id="btnSavePoster">保存纪念卡片</button>
+            <button class="cta-secondary compact" id="btnSavePoster">保存 5:4 战书卡片</button>
           </div>
         </div>
 
@@ -275,6 +363,7 @@
         <button class="text-link mt" id="btnCloseChallenge">关闭窗口</button>
       </div>
     </div>
+
     <!-- ================= MODAL: MULTIPLAYER LOBBY ================= -->
     <div class="overlay hidden" id="lobbyOverlay">
       <div class="sheet-card lobby-sheet">
@@ -333,9 +422,62 @@
         <button class="text-link mt" id="btnCloseLobby">返回首页</button>
       </div>
     </div>
+
+    <!-- ================= MODAL: STARLIGHT LEADERBOARDS ================= -->
+    <div class="overlay hidden" id="leaderboardOverlay">
+      <div class="sheet-card lobby-sheet">
+        <div class="sheet-badge">UTC+8 全服榜单</div>
+        <h3 class="sheet-title">星光排行榜</h3>
+
+        <div class="lobby-tabs" id="lbTabs">
+          <button class="lobby-tab active" data-lb-type="daily">今夜星光榜</button>
+          <button class="lobby-tab" data-lb-type="weekly">银河周榜</button>
+        </div>
+
+        <div class="daily-lb-submit">
+          <input type="text" id="inpLbNick" maxlength="12" placeholder="设置观星昵称" />
+          <button class="cta-primary compact" id="btnSaveNick">保存昵称</button>
+        </div>
+
+        <div class="lb-list" id="lbList"></div>
+        <div class="lb-me-bar" id="lbMeBar">我的排名：暂未上榜</div>
+
+        <button class="text-link mt" id="btnCloseLb">返回</button>
+      </div>
+    </div>
+
+    <!-- ================= MODAL: MY STARLIGHT COLLECTION ================= -->
+    <div class="overlay hidden" id="collectionOverlay">
+      <div class="sheet-card lobby-sheet collection-sheet">
+        <div class="sheet-badge">手绘水彩画集 · 星尘 <span id="colStardust">0</span></div>
+        <h3 class="sheet-title" id="colThemeTitle">我的星空</h3>
+        <p class="sheet-desc compact" id="colThemeSub">每形成 3 个三角形获 1 点星尘，点亮 24 颗星解锁专属纸纹</p>
+
+        <div class="col-tabs" id="colTabs"></div>
+
+        <div class="col-canvas-wrap">
+          <canvas id="collectionCanvas" width="320" height="240"></canvas>
+        </div>
+        <div class="col-hint" id="colHintText">轻触虚线星点注入水彩点亮（进度 0/24）</div>
+
+        <div class="res-actions">
+          <div class="cta-row">
+            <button class="cta-secondary compact" id="btnSkinTry">暖纸装扮试用 24h</button>
+            <button class="cta-primary compact" id="btnApplyTheme">设为棋盘纸纹</button>
+          </div>
+          <button class="cta-secondary hidden" id="btnExportAlbumPoster">生成 9:16 纪念海报</button>
+        </div>
+
+        <button class="text-link mt" id="btnCloseCol">关闭画集</button>
+      </div>
+    </div>
   </div>
 
   <script src="engine.js"></script>
+  <script src="src/core/streak-config.js"></script>
+  <script src="src/platform/adapter.js"></script>
+  <script src="src/platform/ad-manager.js"></script>
+  <script src="src/data/collection-catalog.js"></script>
   <script src="src/render/watercolor-renderer.js"></script>
   <script src="room-core.js"></script>
   <script src="transport.js"></script>

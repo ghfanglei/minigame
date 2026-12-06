@@ -3,7 +3,18 @@
  * UMD module: exports `module.exports` in Node.js and `globalThis.ThirdStarEngine` in browsers.
  */
 (function (root, factory) {
-  const api = factory();
+  let streakDep = null;
+  if (typeof module === 'object' && module.exports && typeof require === 'function') {
+    try {
+      streakDep = require('./src/core/streak-config.js');
+    } catch (_) {}
+  }
+  if (!streakDep && root && root.ThirdStarStreakConfig) streakDep = root.ThirdStarStreakConfig;
+  if (!streakDep && typeof globalThis !== 'undefined' && globalThis.ThirdStarStreakConfig) {
+    streakDep = globalThis.ThirdStarStreakConfig;
+  }
+
+  const api = factory(streakDep);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   }
@@ -13,8 +24,79 @@
   if (typeof globalThis !== 'undefined') {
     globalThis.ThirdStarEngine = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function () {
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (StreakConfig) {
   'use strict';
+
+  const FALLBACK_SCORE_RULES = {
+    BASE_TRIANGLE_SCORE: 100,
+    ASSIMILATION_SCORE: 50,
+    WIN_BASE_BONUS: 500,
+    getStageMultiplier: function (stageNum) {
+      const s = Math.max(1, Math.floor(Number(stageNum) || 1));
+      return 1 + 0.25 * (s - 1);
+    },
+    calcComboScore: function (comboIndex) {
+      const c = Math.max(1, Math.floor(Number(comboIndex) || 1));
+      return 100 * c;
+    },
+    calcWinBonus: function (stageNum) {
+      return Math.round(500 * this.getStageMultiplier(stageNum));
+    }
+  };
+
+  function getScoreRules() {
+    if (StreakConfig && StreakConfig.SCORE_RULES) return StreakConfig.SCORE_RULES;
+    if (typeof globalThis !== 'undefined' && globalThis.ThirdStarStreakConfig && globalThis.ThirdStarStreakConfig.SCORE_RULES) {
+      return globalThis.ThirdStarStreakConfig.SCORE_RULES;
+    }
+    return FALLBACK_SCORE_RULES;
+  }
+
+  function getStreakStageProfile(stageNum, seed) {
+    if (StreakConfig && typeof StreakConfig.getStageProfile === 'function') {
+      return StreakConfig.getStageProfile(stageNum, seed);
+    }
+    if (typeof globalThis !== 'undefined' && globalThis.ThirdStarStreakConfig && typeof globalThis.ThirdStarStreakConfig.getStageProfile === 'function') {
+      return globalThis.ThirdStarStreakConfig.getStageProfile(stageNum, seed);
+    }
+    const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
+    return {
+      stage,
+      key: stage <= 2 ? 'glimmer' : stage <= 4 ? 'starlight' : stage <= 7 ? 'star' : 'nebula',
+      name: stage <= 2 ? '微光' : stage <= 4 ? '星芒' : stage <= 7 ? '恒星' : '星云',
+      aiLevel: stage <= 2 ? 0.08 : stage <= 4 ? 0.68 : stage <= 7 ? 0.92 : 1.0,
+      randomFlawRate: stage <= 2 ? 0.88 : stage <= 4 ? 0.16 : stage <= 7 ? 0.02 : 0.0,
+      searchDepth: stage <= 4 ? 1 : stage <= 7 ? 2 : 3,
+      starCount: stage === 1 ? 8 : stage === 2 ? 9 : stage === 3 ? 10 : stage === 4 ? 11 : stage <= 7 ? 13 : 15,
+      mechanisms: [],
+      mechanismLabels: [],
+      goldenCount: stage >= 3 ? 1 : 0,
+      pulsarCount: stage >= 4 ? 1 : 0,
+      voidCount: stage >= 6 ? 1 : 0,
+      twinCount: 0,
+      burstCount: 0,
+      darkCount: stage >= 5 ? 1 : 0,
+      nebulaBonus: stage >= 6 ? 3 : 0,
+      allowReroll: stage >= 2,
+      allowBank: stage >= 3
+    };
+  }
+
+  function clonePlainData(val) {
+    if (val === null || typeof val !== 'object') return val;
+    if (Array.isArray(val)) {
+      const arr = new Array(val.length);
+      for (let i = 0; i < val.length; i++) arr[i] = clonePlainData(val[i]);
+      return arr;
+    }
+    const out = {};
+    const keys = Object.keys(val);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      out[k] = clonePlainData(val[k]);
+    }
+    return out;
+  }
 
   const CANONICAL_W = 360;
   const CANONICAL_H = 480;
@@ -538,7 +620,7 @@
   }
 
   // --- Match Creation ---
-  function resolveConfig(mode, playerCount, stageIdx, presetKey) {
+  function resolveConfig(mode, playerCount, stageIdx, presetKey, opts = {}) {
     const isMulti = mode === 'pass' || mode === 'room' || mode === 'pvp';
     if (isMulti) {
       const scale = MULTI_SCALE_BY_PLAYERS[playerCount] || MULTI_SCALE_BY_PLAYERS[2];
@@ -562,6 +644,71 @@
         nebulaBonus: preset.nebulaBonus,
         aiLevel: 0.8,
         preset: null
+      };
+    }
+
+    if (mode === 'streak') {
+      const stageNum = Math.max(1, Math.floor(Number(opts.stageNum) || 1));
+      const profile = getStreakStageProfile(stageNum, opts.seed);
+      return {
+        isMulti: false,
+        id: stageNum - 1,
+        stageNum,
+        tierKey: profile.key,
+        stepLabel: `第 ${stageNum} 局`,
+        name: profile.name,
+        subtitle: profile.mechanismLabels.length ? profile.mechanismLabels.join(' · ') : '标准经典星图',
+        starCount: profile.starCount,
+        minD: null,
+        goldenCount: profile.goldenCount,
+        pulsarCount: profile.pulsarCount,
+        voidCount: profile.voidCount || 0,
+        twinCount: profile.twinCount || 0,
+        burstCount: profile.burstCount || 0,
+        darkCount: profile.darkCount || 0,
+        allowReroll: profile.allowReroll,
+        allowBank: profile.allowBank,
+        nebulaBonus: profile.nebulaBonus || 0,
+        aiLevel: profile.aiLevel,
+        randomFlawRate: profile.randomFlawRate,
+        searchDepth: profile.searchDepth,
+        thinkDelayMs: profile.thinkDelayMs || 500,
+        mechanisms: profile.mechanisms || [],
+        mechanismLabels: profile.mechanismLabels || [],
+        preset: null,
+        intro: null
+      };
+    }
+
+    if (mode === 'tutorial') {
+      const step = Math.max(1, Math.min(3, Math.floor(Number(opts.tutorialStep) || 1)));
+      const titles = {
+        1: { name: '点线成面', subtitle: '把三颗星连起来试试～' },
+        2: { name: '同化机制', subtitle: '借用它的边，把邻居变成自己人！' },
+        3: { name: '双连击', subtitle: '找找哪条线，能一次点亮两个？' }
+      };
+      return {
+        isMulti: false,
+        id: step - 1,
+        tutorialStep: step,
+        stepLabel: `引导 ${step}/3`,
+        name: titles[step].name,
+        subtitle: titles[step].subtitle,
+        starCount: step === 1 ? 3 : step === 2 ? 4 : 5,
+        minD: null,
+        goldenCount: 0,
+        pulsarCount: 0,
+        voidCount: 0,
+        twinCount: 0,
+        burstCount: 0,
+        darkCount: 0,
+        allowReroll: false,
+        allowBank: false,
+        nebulaBonus: 0,
+        assimilateThreshold: step === 2 ? 1 : 2,
+        aiLevel: 0.1,
+        preset: null,
+        intro: null
       };
     }
 
@@ -606,9 +753,103 @@
     const stageIdx = mode === 'daily'
       ? 3
       : Math.max(0, Math.min(STAGES.length - 1, Number(opts.stageIdx ?? (mode === 'challenge' ? 2 : 0)) || 0));
+    const stageNum = mode === 'streak' ? Math.max(1, Math.floor(Number(opts.stageNum) || 1)) : 1;
 
-    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey);
+    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep });
     const presetKey = isMulti ? config.presetKey : null;
+
+    if (mode === 'tutorial') {
+      const step = config.tutorialStep || 1;
+      const makeStar = (id, x, y, phase = 0) => ({ id, x, y, golden: false, pulsar: false, pulsarUsed: false, phase });
+      let stars = [];
+      let edges = [];
+      let triangles = [];
+      const scores = { 1: 0, 2: 0 };
+
+      if (step === 1) {
+        stars = [makeStar(0, 180, 135, 0.2), makeStar(1, 95, 295, 1.4), makeStar(2, 265, 295, 2.6)];
+        edges = [{ a: 0, b: 1, owner: 1 }, { a: 1, b: 2, owner: 1 }];
+      } else if (step === 2) {
+        stars = [
+          makeStar(0, 180, 130, 0.1),
+          makeStar(1, 180, 330, 1.2),
+          makeStar(2, 80, 230, 2.3),
+          makeStar(3, 280, 230, 3.4)
+        ];
+        edges = [
+          { a: 0, b: 1, owner: 2 },
+          { a: 0, b: 2, owner: 2 },
+          { a: 1, b: 2, owner: 2 },
+          { a: 0, b: 3, owner: 1 }
+        ];
+        triangles = [{
+          a: 0, b: 1, c: 2, owner: 2, points: 1, hasGold: false, pulsarIds: [],
+          cx: (180 + 180 + 80) / 3, cy: (130 + 330 + 230) / 3
+        }];
+        scores[2] = 1;
+      } else {
+        stars = [
+          makeStar(0, 180, 145, 0.2),
+          makeStar(1, 180, 325, 1.3),
+          makeStar(2, 80, 235, 2.4),
+          makeStar(3, 280, 235, 3.5),
+          makeStar(4, 180, 75, 4.1)
+        ];
+        edges = [
+          { a: 0, b: 2, owner: 1 },
+          { a: 1, b: 2, owner: 1 },
+          { a: 0, b: 3, owner: 1 },
+          { a: 1, b: 3, owner: 1 }
+        ];
+      }
+
+      const tState = {
+        seed,
+        mode: 'tutorial',
+        tutorialStep: step,
+        playerCount: 2,
+        stageIdx: 0,
+        stageNum: 1,
+        presetKey: null,
+        config,
+        width: CANONICAL_W,
+        height: CANONICAL_H,
+        seats: [
+          { seat: 1, name: '你', type: 'human', aiLevel: 0 },
+          { seat: 2, name: '对手', type: 'ai', aiLevel: 0.1 }
+        ],
+        stars,
+        darkStars: [],
+        minPairDist: 100,
+        hitRadius: 24,
+        totalTargetTris: step === 1 ? 1 : 2,
+        edges,
+        triangles,
+        turn: 1,
+        phase: 'draw',
+        rolledValue: 1,
+        turnBanked: 0,
+        stepsLeft: 1,
+        drewThisTurn: false,
+        scores,
+        rerolls: { 1: 0, 2: 0 },
+        banked: { 1: 0, 2: 0 },
+        diceBags: { 1: [], 2: [] },
+        diceStateBySeat: { 1: seed, 2: seed ^ 1 },
+        turnCombo: 0,
+        turnTriCount: 0,
+        commercialScore: 0,
+        winBonusAwarded: 0,
+        playerTrisCount: 0,
+        assimilatedCount: 0,
+        rewindsUsed: 0,
+        winner: 0,
+        nebulaSizes: {},
+        nebulaWinner: null,
+        finalized: false
+      };
+      return tState;
+    }
 
     const rng = mulberry32(seed);
     const w = CANONICAL_W;
@@ -790,6 +1031,7 @@
       mode,
       playerCount,
       stageIdx,
+      stageNum,
       presetKey,
       config,
       width: CANONICAL_W,
@@ -813,6 +1055,16 @@
       banked,
       diceBags,
       diceStateBySeat,
+      turnCombo: 0,
+      turnTriCount: 0,
+      commercialScore: 0,
+      winBonusAwarded: 0,
+      playerTrisCount: 0,
+      assimilatedCount: 0,
+      rewindsUsed: 0,
+      _openingRolled: false,
+      _rewindCheckpoint: null,
+      winner: 0,
       nebulaSizes: {},
       nebulaWinner: null,
       finalized: false
@@ -924,6 +1176,26 @@
       state.nebulaWinner = null;
     }
 
+    // Determine match winner (strictly highest board score)
+    let bestScore = -Infinity;
+    let leaders = [];
+    for (let s = 1; s <= state.playerCount; s++) {
+      const sc = state.scores[s] || 0;
+      if (sc > bestScore) {
+        bestScore = sc;
+        leaders = [s];
+      } else if (sc === bestScore) {
+        leaders.push(s);
+      }
+    }
+    state.winner = leaders.length === 1 ? leaders[0] : 0;
+
+    if ((state.mode === 'streak' || state.mode === 'daily') && state.winner === 1 && !state.winBonusAwarded) {
+      const winBonus = getScoreRules().calcWinBonus(state.stageNum || 1);
+      state.winBonusAwarded = winBonus;
+      state.commercialScore = (state.commercialScore || 0) + winBonus;
+    }
+
     return state;
   }
 
@@ -972,6 +1244,37 @@
     state.rolledValue = 0;
     state.turnBanked = 0;
     state.drewThisTurn = false;
+    state.turnCombo = 0;
+    state.turnTriCount = 0;
+  }
+
+  function captureRewindCheckpoint(state) {
+    return clonePlainData({
+      stars: state.stars,
+      edges: state.edges,
+      triangles: state.triangles,
+      turn: state.turn,
+      phase: state.phase,
+      rolledValue: state.rolledValue,
+      turnBanked: state.turnBanked,
+      stepsLeft: state.stepsLeft,
+      drewThisTurn: state.drewThisTurn,
+      scores: state.scores,
+      rerolls: state.rerolls,
+      banked: state.banked,
+      diceStateBySeat: state.diceStateBySeat,
+      turnCombo: state.turnCombo || 0,
+      turnTriCount: state.turnTriCount || 0,
+      commercialScore: state.commercialScore || 0,
+      winBonusAwarded: state.winBonusAwarded || 0,
+      playerTrisCount: state.playerTrisCount || 0,
+      assimilatedCount: state.assimilatedCount || 0,
+      _openingRolled: Boolean(state._openingRolled),
+      winner: state.winner || 0,
+      nebulaSizes: state.nebulaSizes || {},
+      nebulaWinner: state.nebulaWinner == null ? null : state.nebulaWinner,
+      finalized: Boolean(state.finalized)
+    });
   }
 
   function applyAction(state, action) {
@@ -981,6 +1284,50 @@
     if (state.phase === 'ended') {
       return { ok: false, error: 'match_ended', events: [] };
     }
+
+    if (action.type === 'rewind') {
+      if (action.seat !== 1) {
+        return { ok: false, error: 'not_allowed', events: [] };
+      }
+      if ((state.rewindsUsed || 0) >= 1) {
+        return { ok: false, error: 'rewind_exhausted', events: [] };
+      }
+      if (!state._rewindCheckpoint) {
+        return { ok: false, error: 'nothing_to_rewind', events: [] };
+      }
+      const snap = clonePlainData(state._rewindCheckpoint);
+      state.stars = snap.stars;
+      state.edges = snap.edges;
+      state.triangles = snap.triangles;
+      state.turn = snap.turn;
+      state.phase = snap.phase;
+      state.rolledValue = snap.rolledValue;
+      state.turnBanked = snap.turnBanked;
+      state.stepsLeft = snap.stepsLeft;
+      state.drewThisTurn = snap.drewThisTurn;
+      state.scores = snap.scores;
+      state.rerolls = snap.rerolls;
+      state.banked = snap.banked;
+      state.diceStateBySeat = snap.diceStateBySeat;
+      state.turnCombo = snap.turnCombo;
+      state.turnTriCount = snap.turnTriCount;
+      state.commercialScore = snap.commercialScore;
+      state.winBonusAwarded = snap.winBonusAwarded;
+      state.playerTrisCount = snap.playerTrisCount;
+      state.assimilatedCount = snap.assimilatedCount;
+      state._openingRolled = snap._openingRolled;
+      state.winner = snap.winner;
+      state.nebulaSizes = snap.nebulaSizes;
+      state.nebulaWinner = snap.nebulaWinner;
+      state.finalized = snap.finalized;
+      state.rewindsUsed = (state.rewindsUsed || 0) + 1;
+      state._rewindCheckpoint = null;
+      return {
+        ok: true,
+        events: [{ type: 'rewound', seat: 1, rewindsUsed: state.rewindsUsed }]
+      };
+    }
+
     if (action.seat !== state.turn) {
       return { ok: false, error: 'not_your_turn', events: [] };
     }
@@ -999,7 +1346,17 @@
         return { ok: true, events };
       }
 
-      const raw = nextFairDie(state, seat);
+      let raw = nextFairDie(state, seat);
+      if (state.mode === 'streak' && state.stageNum === 1 && seat === 1 && !state._openingRolled) {
+        state._openingRolled = true;
+        raw = (raw % 2 === 0) ? 4 : 3;
+      } else if (state.mode === 'streak' && seat === 2) {
+        if (state.stageNum === 1) {
+          raw = (raw % 2) + 1;
+        } else if (state.stageNum === 2) {
+          raw = (raw % 3) + 1;
+        }
+      }
       const banked = (state.banked && state.banked[seat]) || 0;
       state.banked[seat] = 0;
       state.turnBanked = banked;
@@ -1021,6 +1378,8 @@
       state.rolledValue = raw;
       state.stepsLeft = totalSteps;
       state.drewThisTurn = false;
+      state.turnCombo = 0;
+      state.turnTriCount = 0;
       state.phase = 'draw';
 
       events.push({
@@ -1116,10 +1475,15 @@
         return { ok: false, error: 'invalid_edge', events: [] };
       }
 
+      if (seat === 1 && state.mode !== 'tutorial') {
+        state._rewindCheckpoint = captureRewindCheckpoint(state);
+      }
+
       const u = Math.min(action.a, action.b);
       const v = Math.max(action.a, action.b);
       const tris = findNewTriangles(state, u, v);
       const edgeObj = { a: u, b: v, owner: seat };
+      const scoreRules = getScoreRules();
 
       state.edges.push(edgeObj);
       state.drewThisTurn = true;
@@ -1127,6 +1491,7 @@
 
       let bonusSteps = 0;
       let gainedPoints = 0;
+      let commercialGain = 0;
       const claimedTriangles = [];
 
       if (tris.length > 0) {
@@ -1153,6 +1518,14 @@
           state.triangles.push(claimed);
           claimedTriangles.push(claimed);
           gainedPoints += t.points;
+
+          if (seat === 1) {
+            state.turnTriCount = (state.turnTriCount || 0) + 1;
+            state.playerTrisCount = (state.playerTrisCount || 0) + 1;
+            const cScore = scoreRules.calcComboScore(state.turnTriCount);
+            commercialGain += cScore;
+            state.commercialScore = (state.commercialScore || 0) + cScore;
+          }
         }
         state.scores[seat] = (state.scores[seat] || 0) + gainedPoints;
         if (bonusSteps > 0) {
@@ -1169,12 +1542,15 @@
           }
         }
 
-        // Territory Assimilation: opponent triangles flanked on >= 2 edges by seat's triangles flip!
+        // Territory Assimilation: opponent triangles flanked on >= threshold edges by seat's triangles flip!
+        const assimilateThreshold = (state.config && typeof state.config.assimilateThreshold === 'number')
+          ? state.config.assimilateThreshold
+          : 2;
         const shareEdge = (t1, t2) => {
           const s1 = [t1.a, t1.b, t1.c];
           const s2 = [t2.a, t2.b, t2.c];
           let c = 0;
-          for (const v of s1) if (s2.includes(v)) c++;
+          for (const ver of s1) if (s2.includes(ver)) c++;
           return c === 2;
         };
         const flipped = [];
@@ -1184,7 +1560,7 @@
           for (const mine of state.triangles) {
             if (mine.owner === seat && shareEdge(opp, mine)) adjMine++;
           }
-          if (adjMine >= 2) {
+          if (adjMine >= assimilateThreshold) {
             const oldOwner = opp.owner;
             opp.owner = seat;
             state.scores[oldOwner] = Math.max(0, (state.scores[oldOwner] || 0) - opp.points);
@@ -1193,6 +1569,12 @@
           }
         }
         if (flipped.length > 0) {
+          if (seat === 1) {
+            state.assimilatedCount = (state.assimilatedCount || 0) + flipped.length;
+            const aScore = flipped.length * scoreRules.ASSIMILATION_SCORE;
+            commercialGain += aScore;
+            state.commercialScore = (state.commercialScore || 0) + aScore;
+          }
           events.push({ type: 'assimilate', seat, flipped });
         }
 
@@ -1245,6 +1627,13 @@
                 state.triangles.push(c);
                 pClaimed.push(c);
                 pPoints += pt.points;
+                if (seat === 1) {
+                  state.turnTriCount = (state.turnTriCount || 0) + 1;
+                  state.playerTrisCount = (state.playerTrisCount || 0) + 1;
+                  const cScore = scoreRules.calcComboScore(state.turnTriCount);
+                  commercialGain += cScore;
+                  state.commercialScore = (state.commercialScore || 0) + cScore;
+                }
               }
               if (pPoints > 0) state.scores[seat] = (state.scores[seat] || 0) + pPoints;
               events.push({ type: 'twin_resonance', seat, edge: pEdge, triangles: pClaimed, gainedPoints: pPoints });
@@ -1278,8 +1667,28 @@
         edge: edgeObj,
         triangles: claimedTriangles,
         gainedPoints,
+        commercialGain,
         bonusSteps
       });
+
+      if (state.mode === 'tutorial') {
+        const step = state.tutorialStep || 1;
+        const done = (step === 1 && state.triangles.length >= 1) ||
+          (step === 2 && state.triangles.length >= 2 && state.triangles.every(t => t.owner === 1)) ||
+          (step === 3 && claimedTriangles.length >= 2);
+        if (done) {
+          finalizeMatch(state);
+          events.push({ type: 'ended', nebulaWinner: null, scores: { ...state.scores } });
+          return { ok: true, events };
+        }
+        state.stepsLeft = 1;
+        state.turn = 1;
+        state.phase = 'draw';
+        if (step === 3 && claimedTriangles.length < 2) {
+          events.push({ type: 'tutorial_hint', message: '哇，还差中间那条大星轨哦' });
+        }
+        return { ok: true, events };
+      }
 
       const remainMoves = getAllValidMoves(state).length;
       if (remainMoves === 0) {
@@ -1326,14 +1735,55 @@
     ) >>> 0;
     const rng = mulberry32(aiSeed);
 
+    const isExplicitSkill = typeof skill === 'number' && !Number.isNaN(skill);
+    const flawRate = (!isExplicitSkill && state.config && typeof state.config.randomFlawRate === 'number')
+      ? state.config.randomFlawRate
+      : (effectiveSkill <= 0.15 ? 0.88 : 0);
+
+    if (!isExplicitSkill && flawRate > 0 && rng() < flawRate) {
+      const nonScoring = moves.filter(([u, v]) => findNewTriangles(state, u, v).length === 0);
+      const pool = nonScoring.length > 0 ? nonScoring : moves;
+      const pick = pool[Math.floor(rng() * pool.length)];
+      return { type: 'edge', a: pick[0], b: pick[1] };
+    }
+
+    const searchDepth = state.config && typeof state.config.searchDepth === 'number'
+      ? state.config.searchDepth
+      : (effectiveSkill >= 0.85 ? 2 : 1);
+    const shareEdge = (t1, t2) => {
+      const s1 = [t1.a, t1.b, t1.c];
+      const s2 = [t2.a, t2.b, t2.c];
+      let c = 0;
+      for (const ver of s1) if (s2.includes(ver)) c++;
+      return c === 2;
+    };
+
     let best = moves[0];
     let bestSc = -Infinity;
+
+    const gainWeight = effectiveSkill <= 0.15 ? 2.0 : (effectiveSkill < 0.6 ? 7.5 : 12);
+    const feedWeight = effectiveSkill <= 0.15 ? 0 : 8.5 * effectiveSkill;
 
     for (let mIdx = 0; mIdx < moves.length; mIdx++) {
       const [u, v] = moves[mIdx];
       const tris = findNewTriangles(state, u, v);
       const gain = tris.reduce((sum, t) => sum + t.points, 0);
       const pulsarHit = tris.some(t => t.pulsarIds.length > 0) ? 3 : 0;
+
+      let assimBonus = 0;
+      if (tris.length > 0 && searchDepth >= 2) {
+        for (const opp of state.triangles) {
+          if (opp.owner === state.turn) continue;
+          let adj = 0;
+          for (const mine of state.triangles) {
+            if (mine.owner === state.turn && shareEdge(opp, mine)) adj++;
+          }
+          for (const nt of tris) {
+            if (shareEdge(opp, nt)) adj++;
+          }
+          if (adj >= 2) assimBonus += opp.points * 10;
+        }
+      }
 
       const nextEdges = [...state.edges, { a: u, b: v, owner: state.turn }];
       let feedPenalty = 0;
@@ -1342,9 +1792,11 @@
       for (let k = 0; k < state.stars.length; k++) {
         if (k === u || k === v) continue;
         for (const end of [u, v]) {
-          if (!isValidEdge(state, end, k, nextEdges)) continue;
-          const follow = findNewTriangles(state, Math.min(end, k), Math.max(end, k), nextEdges);
-          if (follow.length > 0) {
+          const fa = end < k ? end : k;
+          const fb = end < k ? k : end;
+          if (hasEdge(nextEdges, fa, fb)) continue;
+          const follow = findNewTriangles(state, fa, fb, nextEdges);
+          if (follow.length > 0 && isValidEdge(state, fa, fb, nextEdges)) {
             const pts = follow.reduce((sum, t) => sum + t.points, 0);
             if (state.stepsLeft >= 2) {
               chainBonus = Math.max(chainBonus, pts * 4.2);
@@ -1356,7 +1808,7 @@
       }
 
       const noise = (1 - effectiveSkill) * (rng() * 10 - 5) + rng() * 0.2;
-      const sc = gain * 12 + pulsarHit + (chainBonus - feedPenalty * 8.5) * effectiveSkill + noise;
+      const sc = gain * gainWeight + pulsarHit + assimBonus + chainBonus * effectiveSkill - feedPenalty * feedWeight + noise;
       if (sc > bestSc) {
         bestSc = sc;
         best = moves[mIdx];
