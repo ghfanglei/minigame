@@ -225,14 +225,33 @@
 
   function createEventTracker(opts = {}) {
     const storage = getDefaultStorage(opts.storage, opts.wxEnv);
+    const wxObj = opts.wxEnv || (typeof wx !== 'undefined' ? wx : null);
+    const baseUrl = String(opts.apiBaseUrl || '').replace(/\/+$/, '');
     const getUserId = typeof opts.userId === 'function'
       ? opts.userId
       : function () { return opts.userId || getOrCreateUser(storage).userId; };
     const sender = typeof opts.sender === 'function'
       ? opts.sender
       : async function (events, userId) {
+          if (wxObj && typeof wxObj.request === 'function' && (isWeChatMiniGame(wxObj) || typeof fetch !== 'function')) {
+            return new Promise((resolve) => {
+              wxObj.request({
+                url: `${baseUrl}/api/events`,
+                method: 'POST',
+                header: { 'Content-Type': 'application/json' },
+                data: { userId, events },
+                success: function (res) {
+                  const sc = res && res.statusCode ? res.statusCode : 200;
+                  resolve({ ok: sc >= 200 && sc < 300 });
+                },
+                fail: function () {
+                  resolve({ ok: false });
+                }
+              });
+            });
+          }
           if (typeof fetch !== 'function') return { ok: false };
-          const res = await fetch('/api/events', {
+          const res = await fetch(`${baseUrl}/api/events`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ userId, events })

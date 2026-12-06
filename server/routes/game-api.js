@@ -54,6 +54,54 @@ function handleGameApiRequest(req, res, reqUrl, pathname, { sqliteRepo, readJson
         return sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
       }
 
+      // 1b. WeChat Mini Game Silent Login (jscode2session or deterministic dev fallback)
+      if (pathname === '/api/wx/login' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const code = String(body.code || '').trim();
+        const rawFallback = String(body.fallbackUserId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const nickname = body.nickname !== undefined ? String(body.nickname || '').trim() : '';
+
+        let userId = '';
+        let isDevFallback = false;
+
+        if (process.env.WX_APPID && process.env.WX_APPSECRET && code) {
+          const url = `https://api.weixin.qq.com/sns/jscode2session?appid=${encodeURIComponent(process.env.WX_APPID)}&secret=${encodeURIComponent(process.env.WX_APPSECRET)}&js_code=${encodeURIComponent(code)}&grant_type=authorization_code`;
+          const wxRes = await fetch(url);
+          const wxData = await wxRes.json().catch(() => ({}));
+          if (!wxRes.ok || !wxData || wxData.errcode || !wxData.openid) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: 'WX_LOGIN_FAILED',
+              detail: (wxData && wxData.errmsg) || 'jscode2session failed'
+            });
+          }
+          userId = `wx_${String(wxData.openid)}`;
+        } else {
+          isDevFallback = true;
+          const seedInput = code || rawFallback || 'guest';
+          const hash = crypto.createHash('sha256').update(seedInput).digest('hex').slice(0, 16);
+          userId = `wx_dev_${hash}`;
+        }
+
+        let user = sqliteRepo.users.ensureUser(userId, nickname || '星旅人');
+        if (nickname) {
+          const up = sqliteRepo.users.updateNickname(userId, nickname);
+          if (up && up.ok) user = up.user;
+        }
+        const collection = sqliteRepo.users.getCollection(userId);
+        const activeRun = sqliteRepo.scores.getActiveRun(userId);
+        const honors = sqliteRepo.leaderboards.getUserHonors(userId);
+        return sendJson(res, 200, {
+          ok: true,
+          userId,
+          isDevFallback,
+          user,
+          collection,
+          activeRun,
+          honors
+        });
+      }
+
       // 2. Streak Start / Resume
       if (pathname === '/api/streak/start' && req.method === 'POST') {
         const body = await readJsonBody(req);

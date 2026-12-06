@@ -7,7 +7,11 @@
   if (typeof module === 'object' && module.exports && typeof require === 'function') {
     try {
       streakDep = require('./src/core/streak-config.js');
-    } catch (_) {}
+    } catch (_) {
+      try {
+        streakDep = require('./streak-config.js');
+      } catch (__) {}
+    }
   }
   if (!streakDep && root && root.ThirdStarStreakConfig) streakDep = root.ThirdStarStreakConfig;
   if (!streakDep && typeof globalThis !== 'undefined' && globalThis.ThirdStarStreakConfig) {

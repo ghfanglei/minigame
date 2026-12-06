@@ -131,6 +131,10 @@
         off = document.createElement('canvas');
         off.width = pw;
         off.height = ph;
+      } else if (typeof wx !== 'undefined' && typeof wx.createCanvas === 'function') {
+        off = wx.createCanvas();
+        off.width = pw;
+        off.height = ph;
       }
       if (off) {
         const oc = off.getContext('2d');

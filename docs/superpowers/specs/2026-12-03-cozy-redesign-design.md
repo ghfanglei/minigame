@@ -146,7 +146,11 @@
     - Node 22 内置 `node:sqlite` WAL 仓储 + `ReplayVerifier` 确定性操作日志重放防作弊 + UTC+8（BJT）今夜星光榜/银河周榜与 24h 过期自动结算。
     - 跨端 `Adapter`（14 项埋点）+ Pure IAA `AdManager`（7 激励位 + 180s 插屏冷却与首日保护 + 3s/`1004` 温暖兜底）。
     - 「我的星空」6 主题 × 24 颗星水彩点亮画集（含棋盘纸纹应用、24h 试用与 9:16 纪念海报导出）、5:4 战书卡片、和纸胶带明信片结算页与全界面零禁用词温柔文案。
+  - **三阶段 / Stage C（微信小游戏工程化与纯 Canvas 移植）**：
+    - `wx-minigame/` 纯 Canvas 2D 独立工程与同步脚本 `scripts/sync-wx-minigame.js`（主包总计约 555 KB / 0.54 MB，远低于 2.2 MB 预算与 4 MB 上限）。
+    - 共用确定性 `engine.js`、`streak-config.js`、`collection-catalog.js`、`watercolor-renderer.js`（新增 `wx.createCanvas` 离屏缓存）、`adapter.js`（支持 `wx.request` 埋点上报）与 `ad-manager.js`。
+    - 完整实现 `wx.request` 传输层、`wx.createWebAudioContext` 音效、`wx.showShareMenu`/`onShareAppMessage` + 5:4 战书卡片导出、`openDataContext` 好友榜渲染与 `/api/wx/login` 服务端接口，并通过自动化无头联调验证（`tests/wx-minigame.test.js`）。
 - **待完成**：
-  - **Stage C（微信小游戏首包适配与上线准备）**：144/512 PNG 应用图标与段位徽章、微信登录与开放数据域好友榜、群分享卡片直进房间、4MB 主包体积校验。
+  - **微信上线配置与提审**：填入正式小游戏 `AppID`、流量主 `adUnitId`、标准 HTTPS 443 端口合法域名与服务端 `WX_APPID`/`WX_APPSECRET`、完成小游戏备案与提审。
   - **Stage D（多人竞技扩展）**：随机匹配 + 星座天梯段位 + 赛后点赞/送星互动。
 
