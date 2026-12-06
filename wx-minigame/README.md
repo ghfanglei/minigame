@@ -46,7 +46,7 @@ npm run build:wx
 仓库已包含 `.github/workflows/deploy-lightsail.yml`，配置完成后每次推送 `main` 分支都会自动拉取代码并重启 `thirdstar`：
 
 1. 打开 GitHub 仓库的 **Settings → Secrets and variables → Actions → New repository secret**：
-   - `LIGHTSAIL_SSH_KEY`（**必填**）：Lightsail 登录用的 `.pem` SSH 私钥全文。
+   - `LIGHTSAIL_SSH_KEY` 或 `AMZ_LIGHTSAIL_JP`（**必填**）：Lightsail 登录用的 `.pem` SSH 私钥全文。
    - `WX_APPSECRET`（推荐）：微信小游戏 AppSecret；填写后部署时会自动安全写入服务端 `/etc/systemd/system/thirdstar.service.d/wx.conf`（权限 `600`）。
    - `LIGHTSAIL_HOST`（可选，默认 `175.41.228.193`）、`LIGHTSAIL_APP_DIR`（可选，默认自动读取 `WorkingDirectory`）。
 2. 配好 Secret 后，进入仓库 **Actions → Deploy to Lightsail → Run workflow** 即可立即触发首次远程部署。
