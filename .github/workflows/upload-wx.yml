@@ -1,0 +1,114 @@
+name: Upload WeChat MiniGame
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '上传版本号（留空则自动生成，如 1.0.<run_number>）'
+        required: false
+        type: string
+      desc:
+        description: '版本备注（留空则使用当前 commit 信息）'
+        required: false
+        type: string
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Sync WeChat MiniGame files
+        run: npm run build:wx
+
+      - name: Install miniprogram-ci
+        run: npm install --no-save miniprogram-ci
+
+      - name: Write private key
+        env:
+          WX_PRIVATE_KEY: ${{ secrets.WX_PRIVATE_KEY }}
+        run: |
+          if [ -z "$WX_PRIVATE_KEY" ]; then
+            echo "Error: secrets.WX_PRIVATE_KEY is empty"
+            exit 1
+          fi
+          printf '%s\n' "$WX_PRIVATE_KEY" > ./private.key
+
+      - name: Upload to WeChat MiniGame
+        env:
+          WX_APPID: ${{ secrets.WX_APPID }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DESC: ${{ inputs.desc }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          node -e '
+          const ci = require("miniprogram-ci");
+          const { execSync } = require("child_process");
+
+          const appid = process.env.WX_APPID;
+          if (!appid) {
+            console.error("Error: secrets.WX_APPID is empty");
+            process.exit(1);
+          }
+
+          let version = (process.env.INPUT_VERSION || "").trim();
+          if (!version) {
+            if (process.env.GITHUB_REF_TYPE === "tag" && process.env.GITHUB_REF_NAME) {
+              version = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            } else {
+              version = `1.0.${process.env.GITHUB_RUN_NUMBER || "1"}`;
+            }
+          }
+
+          let desc = (process.env.INPUT_DESC || "").trim();
+          if (!desc) {
+            try {
+              desc = execSync("git log -1 --pretty=%s").toString().trim();
+            } catch {
+              desc = `CI upload ${(process.env.GITHUB_SHA || "").slice(0, 7)}`;
+            }
+          }
+
+          (async () => {
+            const project = new ci.Project({
+              appid,
+              type: "miniGame",
+              projectPath: "./wx-minigame",
+              privateKeyPath: "./private.key",
+              ignores: ["node_modules/**/*"],
+            });
+
+            console.log(`Uploading version ${version} (${desc})...`);
+            const uploadResult = await ci.upload({
+              project,
+              version,
+              desc,
+              setting: {
+                es6: true,
+                minify: true,
+              },
+              onProgressUpdate: console.log,
+            });
+            console.log("Upload succeeded:", uploadResult);
+          })().catch((err) => {
+            console.error("Upload failed:", err);
+            process.exit(1);
+          });
+          '
+
+      - name: Clean up private key
+        if: always()
+        run: rm -f ./private.key
