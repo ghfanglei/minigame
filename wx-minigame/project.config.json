@@ -1,7 +1,8 @@
 {
   "description": "第三颗星 · The Third Star 微信小游戏工程",
   "packOptions": {
-    "ignore": []
+    "ignore": [],
+    "include": []
   },
   "setting": {
     "urlCheck": true,
@@ -26,11 +27,23 @@
       "disablePlugins": [],
       "outputPath": ""
     },
-    "bundle": false
+    "bundle": false,
+    "compileWorklet": false,
+    "packNpmManually": false,
+    "packNpmRelationList": [],
+    "minifyWXSS": true,
+    "minifyWXML": true,
+    "localPlugins": false,
+    "disableUseStrict": false,
+    "useCompilerPlugins": false,
+    "condition": false
   },
   "compileType": "game",
   "libVersion": "3.5.8",
   "appid": "wxac127ac896ffd930",
   "projectname": "the-third-star",
-  "condition": {}
+  "condition": {},
+  "simulatorPluginLibVersion": {},
+  "isGameTourist": false,
+  "editorSetting": {}
 }

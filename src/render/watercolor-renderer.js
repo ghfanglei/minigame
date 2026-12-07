@@ -153,7 +153,7 @@
     }
   }
 
-  function drawWatercolorTriangle(ctx, A, B, C, rgb, progress, isNight, seed) {
+  function drawWatercolorTriangle(ctx, A, B, C, rgb, progress, isNight, seed, washImg) {
     const p = easeOutCubic(progress == null ? 1 : progress);
     if (p <= 0.005) return;
 
@@ -175,6 +175,17 @@
     ctx.lineTo(C.x, C.y);
     ctx.closePath();
     ctx.clip();
+
+    if (washImg) {
+      const minX = Math.min(A.x, B.x, C.x);
+      const minY = Math.min(A.y, B.y, C.y);
+      const bw = Math.max(10, Math.max(A.x, B.x, C.x) - minX);
+      const bh = Math.max(10, Math.max(A.y, B.y, C.y) - minY);
+      ctx.save();
+      ctx.globalAlpha = (isNight ? 0.32 : 0.45) * p;
+      ctx.drawImage(washImg, minX - 4, minY - 4, bw + 8, bh + 8);
+      ctx.restore();
+    }
 
     const grad = ctx.createRadialGradient(cx + jit, cy - jit, Math.max(1, washR * 0.08), cx, cy, washR);
     grad.addColorStop(0, `rgba(${rgb}, ${(isNight ? 0.22 : 0.20) * p})`);
@@ -258,13 +269,19 @@
     // Warm golden glow halo for awake stars
     if (mood === 'awake') {
       const halo = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, r * 1.85);
-      const glowCol = isNight ? '234, 197, 116' : '226, 180, 90';
-      halo.addColorStop(0, `rgba(${glowCol}, 0.38)`);
-      halo.addColorStop(1, `rgba(${glowCol}, 0)`);
+      halo.addColorStop(0, isNight ? 'rgba(255, 224, 130, 0.42)' : 'rgba(244, 206, 108, 0.38)');
+      halo.addColorStop(1, 'rgba(255, 224, 130, 0)');
       ctx.fillStyle = halo;
       ctx.beginPath();
       ctx.arc(0, 0, r * 1.85, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    if (o.spriteImg) {
+      const sz = r * 2.45;
+      ctx.drawImage(o.spriteImg, -sz / 2, -sz / 2, sz, sz);
+      ctx.restore();
+      return;
     }
 
     // Plump curved 5-petal body
@@ -284,7 +301,12 @@
     ctx.closePath();
 
     const grad = ctx.createRadialGradient(-r * 0.18, -r * 0.25, Math.max(0.5, r * 0.1), 0, 0, Math.max(2, r * 1.05));
-    if (mood === 'awake' || mood === 'happy') {
+    if (o.color && typeof o.color.r === 'number') {
+      const cr = o.color.r, cg = o.color.g, cb = o.color.b;
+      const lr = Math.min(255, cr + 38), lg = Math.min(255, cg + 38), lb = Math.min(255, cb + 38);
+      grad.addColorStop(0, `rgb(${lr}, ${lg}, ${lb})`);
+      grad.addColorStop(1, `rgb(${cr}, ${cg}, ${cb})`);
+    } else if (mood === 'awake' || mood === 'happy') {
       grad.addColorStop(0, '#fff7cf');
       grad.addColorStop(1, '#ffd76b');
     } else if (isNight) {

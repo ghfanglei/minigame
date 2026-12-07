@@ -35,7 +35,7 @@ npm run build:wx
    - `POST /api/wx/login` 在检测到 `WX_APPID` 与 `WX_APPSECRET` 时会自动调用微信官方 `sns/jscode2session` 换取 `openid`；未配置时自动降级为确定性开发调试 ID（`wx_dev_*`），便于本地与自动化测试。
 2. **客户端接口地址与流量主广告位**：
    - 编辑 `wx-minigame/src/config.js`：
-     - `API_BASE_URL`：指向你的标准 HTTPS 443 域名（如 `https://star.qingningji.cn`）。
+     - `API_BASE_URL`：指向你的 HTTPS 服务端地址（如 `https://star.qingningji.cn:8443`）。
      - `AD_UNIT_IDS.default`：填入微信流量主审核通过后的激励视频广告单元 ID。
      - `AD_UNIT_IDS.interstitial`：填入插屏广告单元 ID（留空则安全跳过）。
 

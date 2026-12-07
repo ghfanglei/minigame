@@ -19,16 +19,150 @@ function drawCard(ctx, x, y, w, h, opts = {}) {
   const isNight = Boolean(opts.isNight);
   const r = opts.radius != null ? opts.radius : 18;
   ctx.save();
+
+  if (opts.img && !isNight) {
+    ctx.drawImage(opts.img, x, y, w, h);
+    ctx.restore();
+    return;
+  }
+
+  // Optional stacked-paper shadow underneath (hand-drawn postcard feel)
+  if (opts.stacked) {
+    ctx.save();
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.rotate(opts.stackAngle || -0.015);
+    roundRectPath(ctx, -w / 2 - 4, -h / 2 + 4, w + 8, h + 2, r);
+    ctx.fillStyle = isNight ? 'rgba(18, 25, 36, 0.72)' : 'rgba(218, 198, 170, 0.55)';
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (opts.shadow !== false) {
+    ctx.save();
+    roundRectPath(ctx, x, y + 3, w, h, r);
+    ctx.fillStyle = isNight ? 'rgba(0, 0, 0, 0.28)' : 'rgba(130, 112, 92, 0.12)';
+    ctx.fill();
+    ctx.restore();
+  }
+
   roundRectPath(ctx, x, y, w, h, r);
-  ctx.fillStyle = opts.fill || (isNight ? '#212A37' : '#FDFBF7');
+  ctx.fillStyle = opts.fill || (isNight ? '#212C3B' : '#FAF6EE');
   ctx.fill();
-  ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.14)' : 'rgba(120,114,106,0.18)');
-  ctx.lineWidth = opts.lineWidth != null ? opts.lineWidth : 1.2;
+
+  // Hand-drawn double pencil border
+  ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.22)' : 'rgba(92,80,68,0.34)');
+  ctx.lineWidth = opts.lineWidth != null ? opts.lineWidth : 1.3;
   ctx.stroke();
+
+  if (opts.handDrawn !== false) {
+    ctx.save();
+    ctx.globalAlpha = 0.45;
+    roundRectPath(ctx, x + 0.8, y + 0.6, w - 1.6, h - 1.2, Math.max(2, r - 1));
+    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.14)' : 'rgba(92,80,68,0.22)');
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawWatercolorPill(ctx, x, y, w, h, text, opts = {}) {
+  const isNight = Boolean(opts.isNight);
+  const variant = opts.variant || (opts.active ? 'gold' : 'outline');
+  const r = opts.radius != null ? opts.radius : h / 2;
+  const disabled = Boolean(opts.disabled);
+
+  ctx.save();
+  if (disabled) ctx.globalAlpha = 0.48;
+
+  if (opts.img) {
+    ctx.drawImage(opts.img, x, y, w, h);
+  } else {
+  // Soft warm paper shadow
+  ctx.save();
+  roundRectPath(ctx, x, y + 3, w, h, r);
+  ctx.fillStyle = isNight ? 'rgba(0,0,0,0.32)' : 'rgba(140, 118, 92, 0.16)';
+  ctx.fill();
+  ctx.restore();
+
+  if (variant === 'gold') {
+    // Outer cream sticker rim (matches concept art 05 / 03 / 04 / 08)
+    roundRectPath(ctx, x - 3, y - 3, w + 6, h + 6, r + 3);
+    ctx.fillStyle = isNight ? 'rgba(42, 52, 66, 0.82)' : 'rgba(253, 249, 242, 0.96)';
+    ctx.fill();
+
+    // Warm golden-ochre watercolor wash
+    roundRectPath(ctx, x, y, w, h, r);
+    const grad = ctx.createLinearGradient(x, y, x + w, y + h);
+    if (isNight) {
+      grad.addColorStop(0, '#C89B4F');
+      grad.addColorStop(0.5, '#D8AD5E');
+      grad.addColorStop(1, '#B9873E');
+    } else {
+      grad.addColorStop(0, '#E8C574');
+      grad.addColorStop(0.45, '#DFB257');
+      grad.addColorStop(1, '#E5BC64');
+    }
+    ctx.fillStyle = opts.fill || grad;
+    ctx.fill();
+
+    // Subtle organic watercolor bloom inside pill
+    ctx.save();
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.clip();
+    ctx.fillStyle = isNight ? 'rgba(255, 232, 170, 0.14)' : 'rgba(255, 246, 214, 0.32)';
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.28, y + h * 0.35, w * 0.32, h * 0.45, -0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = isNight ? 'rgba(158, 102, 34, 0.22)' : 'rgba(196, 140, 48, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.78, y + h * 0.72, w * 0.3, h * 0.42, 0.12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Hand-drawn ink outline
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.strokeStyle = isNight ? 'rgba(244, 224, 170, 0.48)' : 'rgba(116, 86, 46, 0.62)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  } else {
+    // Outline paper pill (matches "递给朋友", "预览纸纹", "发给微信好友")
+    roundRectPath(ctx, x, y, w, h, r);
+    ctx.fillStyle = opts.fill || (isNight ? 'rgba(33, 44, 59, 0.92)' : '#FAF6EE');
+    ctx.fill();
+    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244, 232, 193, 0.34)' : 'rgba(92, 80, 68, 0.56)');
+    ctx.lineWidth = opts.lineWidth || 1.3;
+    ctx.stroke();
+    ctx.save();
+    ctx.globalAlpha = 0.4;
+    roundRectPath(ctx, x + 1, y + 0.8, w - 2, h - 1.6, Math.max(2, r - 1));
+    ctx.stroke();
+    ctx.restore();
+  }
+  }
+
+  ctx.fillStyle = opts.textColor || (variant === 'gold'
+    ? (isNight ? '#241B10' : '#4A3822')
+    : (isNight ? '#F4E8C1' : '#4A3F35'));
+  ctx.font = opts.font || '600 15px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(text || ''), x + w / 2, y + h / 2 + (opts.subText ? -7 : 0.5));
+
+  if (opts.subText) {
+    ctx.fillStyle = opts.subColor || (variant === 'gold'
+      ? (isNight ? 'rgba(36,27,16,0.78)' : 'rgba(74,56,34,0.76)')
+      : (isNight ? '#9AA5B4' : '#7C7065'));
+    ctx.font = opts.subFont || '11px sans-serif';
+    ctx.fillText(String(opts.subText), x + w / 2, y + h / 2 + 11);
+  }
   ctx.restore();
 }
 
 function drawPill(ctx, x, y, w, h, text, opts = {}) {
+  if (opts.watercolor || opts.variant === 'gold' || opts.variant === 'outline') {
+    return drawWatercolorPill(ctx, x, y, w, h, text, opts);
+  }
   const isNight = Boolean(opts.isNight);
   const r = opts.radius != null ? opts.radius : h / 2;
   const active = Boolean(opts.active);
@@ -39,30 +173,355 @@ function drawPill(ctx, x, y, w, h, text, opts = {}) {
   if (opts.fill) {
     ctx.fillStyle = opts.fill;
   } else if (active) {
-    ctx.fillStyle = opts.activeFill || (isNight ? '#D97D64' : '#4A443F');
+    ctx.fillStyle = opts.activeFill || (isNight ? '#D99B52' : '#E3BA62');
   } else {
-    ctx.fillStyle = isNight ? 'rgba(35, 45, 59, 0.92)' : 'rgba(255, 253, 249, 0.94)';
+    ctx.fillStyle = isNight ? 'rgba(35, 45, 59, 0.92)' : 'rgba(250, 246, 238, 0.95)';
   }
   ctx.fill();
 
   if (opts.stroke || !active) {
-    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.2)' : 'rgba(120,114,106,0.22)');
-    ctx.lineWidth = opts.lineWidth || 1.1;
+    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.28)' : 'rgba(92,80,68,0.34)');
+    ctx.lineWidth = opts.lineWidth || 1.2;
     ctx.stroke();
   }
 
   ctx.fillStyle = opts.textColor || (active
-    ? '#FFFFFF'
-    : (isNight ? '#F4E8C1' : '#4A443F'));
+    ? (isNight ? '#241B10' : '#4A3822')
+    : (isNight ? '#F4E8C1' : '#4A3F35'));
   ctx.font = opts.font || '13px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(String(text || ''), x + w / 2, y + h / 2 + (opts.subText ? -6 : 0.5));
 
   if (opts.subText) {
-    ctx.fillStyle = opts.subColor || (active ? 'rgba(255,255,255,0.82)' : (isNight ? '#9AA5B4' : '#8C827A'));
+    ctx.fillStyle = opts.subColor || (active ? 'rgba(74,56,34,0.78)' : (isNight ? '#9AA5B4' : '#8C827A'));
     ctx.font = opts.subFont || '10.5px sans-serif';
     ctx.fillText(String(opts.subText), x + w / 2, y + h / 2 + 10);
+  }
+  ctx.restore();
+}
+
+function drawPostageStamp(ctx, cx, cy, w, h, opts = {}) {
+  const angle = opts.angle || 0;
+  const isNight = Boolean(opts.isNight);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+
+  if (opts.img) {
+    ctx.drawImage(opts.img, -w / 2, -h / 2, w, h);
+  } else {
+  // Outer stamp paper with scalloped notches
+  ctx.fillStyle = opts.paperFill || (isNight ? '#283344' : '#FBF7EE');
+  ctx.strokeStyle = opts.borderColor || (isNight ? 'rgba(244,232,193,0.4)' : 'rgba(116,96,78,0.55)');
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.rect(-w / 2, -h / 2, w, h);
+  ctx.fill();
+  ctx.stroke();
+
+  // Inner colored stamp frame
+  const pad = opts.pad != null ? opts.pad : 4;
+  ctx.fillStyle = opts.innerFill || (isNight ? 'rgba(217, 134, 102, 0.32)' : 'rgba(217, 148, 114, 0.42)');
+  ctx.fillRect(-w / 2 + pad, -h / 2 + pad, w - pad * 2, h - pad * 2);
+  ctx.strokeStyle = opts.innerStroke || (isNight ? 'rgba(244,232,193,0.35)' : 'rgba(128,88,66,0.55)');
+  ctx.lineWidth = 0.9;
+  ctx.strokeRect(-w / 2 + pad, -h / 2 + pad, w - pad * 2, h - pad * 2);
+  }
+
+  if (opts.text) {
+    ctx.fillStyle = opts.textColor || (isNight ? '#F4E8C1' : '#5E3A26');
+    ctx.font = opts.font || '600 10.5px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(opts.text, 0, 0.5);
+  }
+  ctx.restore();
+}
+
+function drawPostmark(ctx, cx, cy, radius, text, opts = {}) {
+  const isNight = Boolean(opts.isNight);
+  const color = opts.color || (isNight ? 'rgba(228, 152, 118, 0.72)' : 'rgba(196, 118, 86, 0.78)');
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (opts.angle) ctx.rotate(opts.angle);
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius - 5, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Wavy cancellation lines to the right
+  if (opts.waves !== false) {
+    ctx.lineWidth = 1.2;
+    for (let i = -1; i <= 1; i++) {
+      const wy = i * 7;
+      ctx.beginPath();
+      ctx.moveTo(radius - 2, wy);
+      ctx.quadraticCurveTo(radius + 10, wy - 3, radius + 20, wy);
+      ctx.quadraticCurveTo(radius + 30, wy + 3, radius + 38, wy);
+      ctx.stroke();
+    }
+  }
+
+  ctx.fillStyle = color;
+  ctx.font = opts.font || `600 ${Math.round(radius * 0.46)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(text || ''), 0, 0.5);
+  ctx.restore();
+}
+
+function drawWashiTape(ctx, x, y, w, h, angleRad, fill) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angleRad || 0);
+  const grad = ctx.createLinearGradient(-w / 2, 0, w / 2, 0);
+  if (fill) {
+    ctx.fillStyle = fill;
+  } else {
+    grad.addColorStop(0, 'rgba(232, 184, 198, 0.56)');
+    grad.addColorStop(0.5, 'rgba(244, 218, 168, 0.54)');
+    grad.addColorStop(1, 'rgba(182, 206, 228, 0.56)');
+    ctx.fillStyle = grad;
+  }
+  ctx.fillRect(-w / 2, -h / 2, w, h);
+
+  // Tiny stars on the washi tape
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+  const count = Math.max(3, Math.floor(w / 24));
+  for (let i = 0; i < count; i++) {
+    const sx = -w / 2 + 12 + (i / Math.max(1, count - 1)) * (w - 24);
+    const sy = (i % 2 === 0 ? -1 : 1) * (h * 0.16);
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawHourglassStampIcon(ctx, cx, cy, size, isNight) {
+  const w = size;
+  const h = size * 1.1;
+  drawPostageStamp(ctx, cx, cy, w, h, {
+    isNight,
+    pad: 5,
+    innerFill: isNight ? 'rgba(244, 232, 193, 0.08)' : 'rgba(245, 236, 218, 0.72)',
+    innerStroke: isNight ? 'rgba(244,232,193,0.3)' : 'rgba(130, 108, 86, 0.42)'
+  });
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  const s = size * 0.24;
+  ctx.strokeStyle = isNight ? '#F4E8C1' : '#5B4C3E';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Top & bottom bars
+  ctx.beginPath();
+  ctx.moveTo(-s * 1.05, -s * 1.25);
+  ctx.lineTo(s * 1.05, -s * 1.25);
+  ctx.moveTo(-s * 1.05, s * 1.25);
+  ctx.lineTo(s * 1.05, s * 1.25);
+  ctx.stroke();
+
+  // Glass bulbs
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.85, -s * 1.2);
+  ctx.quadraticCurveTo(-s * 0.8, -s * 0.15, 0, 0);
+  ctx.quadraticCurveTo(s * 0.8, -s * 0.15, s * 0.85, -s * 1.2);
+  ctx.moveTo(-s * 0.85, s * 1.2);
+  ctx.quadraticCurveTo(-s * 0.8, s * 0.15, 0, 0);
+  ctx.quadraticCurveTo(s * 0.8, s * 0.15, s * 0.85, s * 1.2);
+  ctx.stroke();
+
+  // Golden sand
+  ctx.fillStyle = isNight ? 'rgba(232, 190, 104, 0.75)' : 'rgba(222, 174, 82, 0.78)';
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.55, -s * 0.65);
+  ctx.lineTo(s * 0.55, -s * 0.65);
+  ctx.lineTo(0, -s * 0.08);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.62, s * 1.15);
+  ctx.lineTo(s * 0.62, s * 1.15);
+  ctx.lineTo(0, s * 0.55);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStarBulbIcon(ctx, cx, cy, size, isNight) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const r = size * 0.42;
+
+  // Soft warm glow behind star bulb
+  const glow = ctx.createRadialGradient(0, -4, 2, 0, -4, r * 1.45);
+  glow.addColorStop(0, isNight ? 'rgba(255, 224, 130, 0.34)' : 'rgba(244, 206, 108, 0.32)');
+  glow.addColorStop(1, 'rgba(255, 224, 130, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, -4, r * 1.45, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Star-shaped bulb body
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rad = i % 2 === 0 ? r : r * 0.58;
+    const px = Math.cos(a) * rad;
+    const py = Math.sin(a) * rad - 4;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = isNight ? '#F7DC88' : '#FCE293';
+  ctx.fill();
+  ctx.strokeStyle = isNight ? '#5C4B32' : '#5B4C3E';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Filament curl
+  ctx.beginPath();
+  ctx.moveTo(-4, 4);
+  ctx.quadraticCurveTo(-5, -6, -1, -6);
+  ctx.quadraticCurveTo(2, -6, 1, -2);
+  ctx.quadraticCurveTo(4, -6, 5, -2);
+  ctx.lineTo(3, 4);
+  ctx.strokeStyle = '#6B5842';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // Screw base
+  roundRectPath(ctx, -r * 0.34, r * 0.42, r * 0.68, r * 0.36, 4);
+  ctx.fillStyle = isNight ? '#B8A890' : '#D5C7B2';
+  ctx.fill();
+  ctx.strokeStyle = '#5B4C3E';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPauseIcon(ctx, cx, cy, size, isNight) {
+  ctx.save();
+  ctx.strokeStyle = isNight ? 'rgba(244, 232, 193, 0.85)' : '#5B4C3E';
+  ctx.fillStyle = isNight ? 'rgba(244, 232, 193, 0.2)' : 'rgba(91, 76, 62, 0.14)';
+  ctx.lineWidth = 1.5;
+  const bw = size * 0.24;
+  const bh = size * 0.72;
+  const gap = size * 0.18;
+  roundRectPath(ctx, cx - gap / 2 - bw, cy - bh / 2, bw, bh, 2);
+  ctx.fill();
+  ctx.stroke();
+  roundRectPath(ctx, cx + gap / 2, cy - bh / 2, bw, bh, 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawThemeIcon(ctx, cx, cy, size, isNight) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const r = size * 0.36;
+  if (isNight) {
+    // Glowing sun icon in night mode
+    ctx.fillStyle = '#F7D774';
+    ctx.strokeStyle = '#F7D774';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.68, 0, Math.PI * 2);
+    ctx.fill();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * r * 0.95, Math.sin(a) * r * 0.95);
+      ctx.lineTo(Math.cos(a) * r * 1.28, Math.sin(a) * r * 1.28);
+      ctx.stroke();
+    }
+  } else {
+    // Hand-drawn crescent moon in day mode
+    ctx.strokeStyle = '#5B4C3E';
+    ctx.fillStyle = 'rgba(91, 76, 62, 0.12)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0.45, Math.PI * 1.72, false);
+    ctx.quadraticCurveTo(-r * 0.15, -r * 0.1, Math.cos(0.45) * r, Math.sin(0.45) * r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawLuggageTag(ctx, x, y, w, h, topText, bottomText, isNight) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x + 12, y);
+  ctx.lineTo(x + w, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.lineTo(x + 12, y + h);
+  ctx.lineTo(x, y + h / 2);
+  ctx.closePath();
+  ctx.fillStyle = isNight ? 'rgba(206, 134, 96, 0.32)' : 'rgba(216, 152, 118, 0.45)';
+  ctx.fill();
+  ctx.strokeStyle = isNight ? 'rgba(244, 232, 193, 0.45)' : 'rgba(130, 86, 62, 0.65)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  // Eyelet hole
+  ctx.beginPath();
+  ctx.arc(x + 11, y + h / 2, 3, 0, Math.PI * 2);
+  ctx.fillStyle = isNight ? '#1B2432' : '#FAF6EE';
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = isNight ? '#F4E8C1' : '#5A3A28';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '10px sans-serif';
+  ctx.fillText(topText, x + w * 0.58, y + h * 0.33);
+  ctx.font = '600 13px sans-serif';
+  ctx.fillText(bottomText, x + w * 0.58, y + h * 0.7);
+  ctx.restore();
+}
+
+function drawDashedStar(ctx, cx, cy, r, isNight, label) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rad = i % 2 === 0 ? r : r * 0.56;
+    const px = Math.cos(a) * rad;
+    const py = Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = isNight ? 'rgba(244, 232, 193, 0.36)' : 'rgba(120, 108, 96, 0.52)';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (label) {
+    ctx.fillStyle = isNight ? 'rgba(244, 232, 193, 0.6)' : '#8A7E72';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const lines = String(label).split('\n');
+    lines.forEach((line, idx) => {
+      ctx.fillText(line, 0, (idx - (lines.length - 1) / 2) * 15);
+    });
   }
   ctx.restore();
 }
@@ -121,15 +580,6 @@ function drawDiePips(ctx, cx, cy, size, value, color) {
   ctx.restore();
 }
 
-function drawWashiTape(ctx, x, y, w, h, angleRad, fill) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angleRad || 0);
-  ctx.fillStyle = fill || 'rgba(217, 167, 90, 0.34)';
-  ctx.fillRect(-w / 2, -h / 2, w, h);
-  ctx.restore();
-}
-
 function drawToast(ctx, viewW, y, text, isNight) {
   if (!text) return;
   ctx.save();
@@ -139,7 +589,7 @@ function drawToast(ctx, viewW, y, text, isNight) {
   const th = 32;
   const tx = (viewW - tw) / 2;
   roundRectPath(ctx, tx, y, tw, th, 16);
-  ctx.fillStyle = isNight ? 'rgba(244, 232, 193, 0.94)' : 'rgba(74, 68, 63, 0.94)';
+  ctx.fillStyle = isNight ? 'rgba(244, 232, 193, 0.94)' : 'rgba(74, 62, 50, 0.94)';
   ctx.fill();
   ctx.fillStyle = isNight ? '#1B222C' : '#FAF8F5';
   ctx.textAlign = 'center';
@@ -181,9 +631,18 @@ class HitRegistry {
 module.exports = {
   roundRectPath,
   drawCard,
+  drawWatercolorPill,
   drawPill,
-  drawDiePips,
+  drawPostageStamp,
+  drawPostmark,
   drawWashiTape,
+  drawHourglassStampIcon,
+  drawStarBulbIcon,
+  drawPauseIcon,
+  drawThemeIcon,
+  drawLuggageTag,
+  drawDashedStar,
+  drawDiePips,
   drawToast,
   HitRegistry
 };
