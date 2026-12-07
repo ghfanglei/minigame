@@ -661,8 +661,8 @@ function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
 
   // Label pill once settled (or rolling)
   const label = elapsed < rollMs
-    ? (isPlayer ? '掷骰中…' : '对手掷骰中…')
-    : (isPlayer ? `你掷出 ${anim.value} 点` : `对手掷出 ${anim.value} 点`);
+    ? (isPlayer ? '掷骰中…' : 'AI 掷骰中…')
+    : (isPlayer ? `你掷出 ${anim.value} 点` : `AI 掷出 ${anim.value} 点`);
   drawPill(ctx, cx - 64, cy + 48, 128, 28, label, {
     isNight,
     radius: 14,

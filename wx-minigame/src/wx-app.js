@@ -1196,6 +1196,23 @@ function createWeChatApp(options = {}) {
         audio.select();
       });
 
+      // Top-left user profile badge next to moon icon
+      const profX = moonX + moonW + 16;
+      const profW = Math.min(116, Math.max(76, (st.nickname || '星旅人').length * 13 + 34));
+      wxUi.drawPill(ctx, profX, iconTop, profW, iconH, `✦ ${(st.nickname || '星旅人').slice(0, 6)}`, {
+        isNight: false,
+        radius: 13,
+        fill: 'rgba(251, 247, 239, 0.88)',
+        stroke: 'rgba(199, 163, 90, 0.55)',
+        textColor: '#5B4C3E',
+        font: '500 11.5px "PingFang SC", sans-serif'
+      });
+      hits.addRect('home_profile', profX - 4, iconTop - 6, profW + 8, iconH + 12, () => {
+        audio.select();
+        st.modal = 'profile';
+        refreshProfile();
+      });
+
       // Dynamic score text inside "连胜闯星" slice (only dynamic text on the entire home screen!)
       const bestScore = Math.max(
         (st.profile && st.profile.bestScore) || 0,
@@ -1677,7 +1694,8 @@ function createWeChatApp(options = {}) {
     ctx.fill();
     ctx.fillStyle = isNight ? '#F4E8C1' : '#4A443F';
     ctx.font = es.turn === 2 ? 'bold 14px sans-serif' : '13px sans-serif';
-    ctx.fillText(`${(es.scores && es.scores[2]) || 0} 对手`, viewW - 40, stripY + 21);
+    const oppLabel = st.mode === 'room' ? '好友' : 'AI';
+    ctx.fillText(`${(es.scores && es.scores[2]) || 0} ${oppLabel}`, viewW - 40, stripY + 21);
     ctx.restore();
 
     // Borderless airy watercolor board area (strictly matching screen-ref-2.jpg)
@@ -1963,8 +1981,8 @@ function createWeChatApp(options = {}) {
     const coachY = boardRect.y + boardRect.h + 12;
     const coachMsg = es.phase === 'ended'
       ? '所有可围区域均已点亮'
-      : es.turn !== 1
-        ? '对手正在思考布局…'
+      : es.turn !== (st.mode === 'room' ? (st.mySeat || 1) : 1)
+        ? (st.mode === 'room' ? '好友正在思考布局…' : 'AI 正在思考布局…')
         : es.phase === 'roll'
           ? '轮到你了，轻触下方摇出步数'
           : st.mode === 'tutorial' && es.config && es.config.subtitle
@@ -2013,7 +2031,7 @@ function createWeChatApp(options = {}) {
     const orbLabel = es.phase === 'ended'
       ? '本局完成'
       : es.turn !== mySeat
-        ? (es.phase === 'draw' ? `对手剩余 ${es.stepsLeft} 步` : '对手正在掷骰…')
+        ? (es.phase === 'draw' ? `${st.mode === 'room' ? '好友' : 'AI'} 剩余 ${es.stepsLeft} 步` : `${st.mode === 'room' ? '好友' : 'AI'} 正在掷骰…`)
         : (es.phase === 'draw' ? `剩余 ${es.stepsLeft} 步` : '摇出步数');
     ctx.fillText(orbLabel, viewW / 2, orbCy + 42);
     ctx.restore();
@@ -2038,19 +2056,21 @@ function createWeChatApp(options = {}) {
     const isFullPage = st.modal === 'leaderboard' || st.modal === 'collection' || st.modal === 'room';
     ctx.save();
     if (isFullPage) {
-      const bgImg = assets.get(isNight ? 'bgPaperNight' : 'bgPaperDay');
-      if (bgImg) {
-        ctx.drawImage(bgImg, 0, 0, viewW, viewH);
-        if (!isNight) {
+      if (isNight) {
+        Renderer.renderPaperBackdrop(ctx, viewW, viewH, dpr, true);
+      } else {
+        const bgImg = assets.get('bgPaperDay');
+        if (bgImg) {
+          ctx.drawImage(bgImg, 0, 0, viewW, viewH);
           const radGrad = ctx.createRadialGradient(viewW / 2, viewH * 0.45, viewW * 0.1, viewW / 2, viewH * 0.5, Math.max(viewW, viewH) * 0.72);
           radGrad.addColorStop(0, 'rgba(252, 251, 248, 0.72)');
           radGrad.addColorStop(1, 'rgba(246, 238, 224, 0.25)');
           ctx.fillStyle = radGrad;
           ctx.fillRect(0, 0, viewW, viewH);
+        } else {
+          ctx.fillStyle = '#FAF8F5';
+          ctx.fillRect(0, 0, viewW, viewH);
         }
-      } else {
-        ctx.fillStyle = isNight ? '#1B2432' : '#FAF8F5';
-        ctx.fillRect(0, 0, viewW, viewH);
       }
     } else {
       ctx.fillStyle = 'rgba(20, 24, 32, 0.54)';
@@ -2298,6 +2318,13 @@ function createWeChatApp(options = {}) {
         try {
           const openCtx = wxEnv.getOpenDataContext();
           if (openCtx && openCtx.canvas && typeof ctx.drawImage === 'function') {
+            const targetW = Math.round((cardW - 36) * dpr);
+            const targetH = Math.round(listH * dpr);
+            if (openCtx.canvas.width !== targetW || openCtx.canvas.height !== targetH) {
+              openCtx.canvas.width = targetW;
+              openCtx.canvas.height = targetH;
+              openCtx.postMessage({ type: 'render', width: cardW - 36, height: listH, isNight });
+            }
             ctx.drawImage(openCtx.canvas, cx + 18, listTop, cardW - 36, listH);
           }
         } catch (_) {}
@@ -2578,12 +2605,86 @@ function createWeChatApp(options = {}) {
       hits.addRect('col_close', cx + 26 + botBtnW, cy + cardH - 54, botBtnW, 36, () => { st.modal = null; }, 11);
     }
 
+    if (st.modal === 'profile') {
+      const cardH = Math.min(410, viewH - 96);
+      const cy = (viewH - cardH) / 2;
+      wxUi.drawCard(ctx, cx, cy, cardW, cardH, { isNight, radius: 22, stacked: true });
+
+      const col = st.collection || { stardust: 0, litByTheme: {} };
+      let totalLit = 0;
+      if (col.litByTheme) {
+        Object.keys(col.litByTheme).forEach((k) => {
+          if (Array.isArray(col.litByTheme[k])) totalLit += col.litByTheme[k].length;
+        });
+      }
+      const bestScore = Math.max(
+        (st.profile && st.profile.bestScore) || 0,
+        (st.activeRun && st.activeRun.totalScore) || 0,
+        savedProgress.bestScore || 0
+      );
+      const honorTitle = (st.honors && (st.honors.weeklyTitle || st.honors.dailyBadge)) || '初见星旅人';
+
+      Renderer.drawChubbyStar(ctx, viewW / 2, cy + 56, 24, {
+        mood: 'happy',
+        isNight,
+        t: now,
+        phase: 0.4,
+        color: { r: 234, g: 192, b: 108 }
+      });
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
+      ctx.font = '600 18px serif';
+      ctx.fillText(st.nickname || '星旅人', viewW / 2, cy + 102);
+      ctx.fillStyle = isNight ? '#D9B66C' : '#A9783B';
+      ctx.font = '12px "PingFang SC", sans-serif';
+      ctx.fillText(`称号：${honorTitle}`, viewW / 2, cy + 124);
+      ctx.restore();
+
+      // 2x2 stats cards
+      const statW = Math.floor((cardW - 44) / 2);
+      const statH = 62;
+      const stats = [
+        { label: '历史最高分', value: bestScore.toLocaleString() },
+        { label: '累计对局', value: `${savedProgress.totalGamesPlayed || 0} 局` },
+        { label: '当前星尘', value: `${col.stardust || 0}` },
+        { label: '点亮星空', value: `${totalLit} / 144` }
+      ];
+      stats.forEach((item, idx) => {
+        const colIdx = idx % 2;
+        const rowIdx = Math.floor(idx / 2);
+        const sx = cx + 18 + colIdx * (statW + 8);
+        const sy = cy + 146 + rowIdx * (statH + 10);
+        wxUi.drawCard(ctx, sx, sy, statW, statH, { isNight, radius: 12 });
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = isNight ? '#9AA5B4' : '#85786B';
+        ctx.font = '11px "PingFang SC", sans-serif';
+        ctx.fillText(item.label, sx + statW / 2, sy + 22);
+        ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
+        ctx.font = '600 16px "PingFang SC", sans-serif';
+        ctx.fillText(item.value, sx + statW / 2, sy + 46);
+        ctx.restore();
+      });
+
+      const footBtnW = (cardW - 44) / 2;
+      wxUi.drawPill(ctx, cx + 18, cy + cardH - 54, footBtnW, 38, '修改昵称', { isNight, font: '13px sans-serif' });
+      hits.addRect('prof_nick', cx + 18, cy + cardH - 54, footBtnW, 38, handleNicknameEditTap, 11);
+
+      wxUi.drawPill(ctx, cx + 26 + footBtnW, cy + cardH - 54, footBtnW, 38, '关闭', { isNight, font: '13px sans-serif' });
+      hits.addRect('prof_close', cx + 26 + footBtnW, cy + cardH - 54, footBtnW, 38, () => { st.modal = null; }, 11);
+      return;
+    }
+
     if (st.modal === 'room') {
       // Concept Art 08: Full-screen warm watercolor paper 好友对战房间页
-      const bgImg = assets.get(isNight ? 'bgPaperNight' : 'bgPaperDay');
-      if (bgImg) {
-        ctx.drawImage(bgImg, 0, 0, viewW, viewH);
-        if (!isNight) {
+      if (isNight) {
+        Renderer.renderPaperBackdrop(ctx, viewW, viewH, dpr, true);
+      } else {
+        const bgImg = assets.get('bgPaperDay');
+        if (bgImg) {
+          ctx.drawImage(bgImg, 0, 0, viewW, viewH);
           ctx.fillStyle = 'rgba(250, 248, 245, 0.52)';
           ctx.fillRect(0, 0, viewW, viewH);
         }
@@ -2780,11 +2881,75 @@ function createWeChatApp(options = {}) {
 
     renderModal(now);
 
+    // Global "owl-eyes in the night" atmospheric breathing aura across all screens
+    renderBreathingAura(now, isNight);
+
     if (st.toast && now < st.toast.until) {
       wxUi.drawToast(ctx, viewW, safeTop + 44, st.toast.text, isNight);
     } else if (st.toast && now >= st.toast.until) {
       st.toast = null;
     }
+  }
+
+  function renderBreathingAura(now, isNight) {
+    ctx.save();
+    // 1. Subtle focused night vignette so glowing elements pop like eyes in the dark
+    if (isNight) {
+      const vig = ctx.createRadialGradient(
+        viewW * 0.5, viewH * 0.45, Math.min(viewW, viewH) * 0.25,
+        viewW * 0.5, viewH * 0.5, Math.max(viewW, viewH) * 0.78
+      );
+      vig.addColorStop(0, 'rgba(8, 13, 22, 0)');
+      vig.addColorStop(1, 'rgba(5, 9, 18, 0.36)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, viewW, viewH);
+    }
+
+    // 2. Slow "owl-eye" amber/moonlight breathing glows (3.8s cycle with gentle blink pause)
+    const cycle = (now % 4200) / 4200;
+    const rawBreath = 0.5 - 0.5 * Math.cos(cycle * Math.PI * 2);
+    // Occasional soft blink dip around cycle 0.78
+    const blink = (cycle > 0.74 && cycle < 0.82)
+      ? 1 - 0.65 * Math.sin(((cycle - 0.74) / 0.08) * Math.PI)
+      : 1;
+    const intensity = rawBreath * blink;
+
+    const eyes = [
+      { x: viewW * 0.16, y: viewH * 0.22, r: 58, rgb: isNight ? '245, 198, 92' : '226, 178, 96' },
+      { x: viewW * 0.84, y: viewH * 0.28, r: 52, rgb: isNight ? '148, 196, 240' : '160, 194, 222' }
+    ];
+    for (let i = 0; i < eyes.length; i++) {
+      const e = eyes[i];
+      const baseAlpha = (isNight ? 0.14 : 0.06) + intensity * (isNight ? 0.18 : 0.07);
+      const grad = ctx.createRadialGradient(e.x, e.y, 1, e.x, e.y, e.r);
+      grad.addColorStop(0, `rgba(${e.rgb}, ${baseAlpha.toFixed(3)})`);
+      grad.addColorStop(0.35, `rgba(${e.rgb}, ${(baseAlpha * 0.45).toFixed(3)})`);
+      grad.addColorStop(1, `rgba(${e.rgb}, 0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny crisp iris pinpoint at peak glow in night mode
+      if (isNight && intensity > 0.35) {
+        ctx.fillStyle = `rgba(255, 236, 170, ${((intensity - 0.35) * 0.75).toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 3. Sparse slowly drifting firefly motes
+    for (let i = 0; i < 6; i++) {
+      const px = viewW * (0.12 + ((i * 29) % 76) / 100) + Math.sin(now * 0.0006 + i * 2.1) * 10;
+      const py = viewH * (0.15 + ((i * 19) % 68) / 100) + Math.cos(now * 0.0008 + i * 1.7) * 8;
+      const a = (isNight ? 0.22 : 0.1) + (isNight ? 0.42 : 0.18) * (0.5 + 0.5 * Math.sin(now * 0.0018 + i * 1.4));
+      ctx.fillStyle = `rgba(248, 212, 118, ${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(px, py, isNight ? 1.8 : 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   function toBoardLogical(px, py) {
