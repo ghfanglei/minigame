@@ -2391,8 +2391,26 @@ function createWeChatApp(options = {}) {
         }, 11);
       });
 
-      // Constellation canvas preview area (Concept Art 04:《海边灯塔》watercolor art clipped inside postcard frame)
-      colCanvasBox = { x: cx + 18, y: cy + 134, w: cardW - 36, h: cardH - 256 };
+      // Constellation canvas preview area + progress bar
+      const progY = cy + 128;
+      const progW = cardW - 36;
+      const progRatio = Math.min(1, lit.length / 24);
+      ctx.save();
+      wxUi.roundRectPath(ctx, cx + 18, progY, progW, 6, 3);
+      ctx.fillStyle = isNight ? 'rgba(244,232,193,0.14)' : 'rgba(130,114,96,0.16)';
+      ctx.fill();
+      if (progRatio > 0) {
+        wxUi.roundRectPath(ctx, cx + 18, progY, Math.max(8, progW * progRatio), 6, 3);
+        ctx.fillStyle = theme.accentHex || '#D9A75A';
+        ctx.fill();
+      }
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isNight ? '#9AA5B4' : '#7A7269';
+      ctx.font = '10.5px sans-serif';
+      ctx.fillText(`进度 ${lit.length}/24`, cx + cardW - 18, progY - 4);
+      ctx.restore();
+
+      colCanvasBox = { x: cx + 18, y: cy + 140, w: cardW - 36, h: cardH - 262 };
       wxUi.drawCard(ctx, colCanvasBox.x, colCanvasBox.y, colCanvasBox.w, colCanvasBox.h, {
         isNight,
         radius: 14,
@@ -2520,8 +2538,44 @@ function createWeChatApp(options = {}) {
         }
       }, 11);
 
-      wxUi.drawPill(ctx, cx + cardW / 2 - 56, cy + cardH - 52, 112, 34, '关闭画集', { isNight, font: '12px sans-serif' });
-      hits.addRect('col_close', cx + cardW / 2 - 56, cy + cardH - 52, 112, 34, () => { st.modal = null; }, 11);
+      const canQuickLight = lit.length < 24 && (col.stardust || 0) >= 1;
+      const botBtnW = (cardW - 44) / 2;
+      wxUi.drawPill(ctx, cx + 18, cy + cardH - 54, botBtnW, 36, lit.length >= 24 ? '已全星点亮 ✦' : '一键点亮下一颗', {
+        isNight,
+        active: canQuickLight,
+        activeFill: theme.accentHex,
+        disabled: !canQuickLight,
+        font: '12px sans-serif'
+      });
+      hits.addRect('col_quick_light', cx + 18, cy + cardH - 54, botBtnW, 36, async () => {
+        if (lit.length >= 24) { showToast(`「${theme.title}」已全星点亮！`); return; }
+        if ((col.stardust || 0) < 1) { showToast('星尘不足，围出每 3 个三角获 1 点星尘～'); return; }
+        const nextStar = theme.stars.find((sp) => !litSet.has(sp.idx));
+        if (!nextStar) return;
+        const res = await transport.collectionAction({
+          userId: st.userId,
+          action: 'light_star',
+          themeId: theme.id,
+          starIdx: nextStar.idx
+        });
+        if (!res || !res.ok) { showToast('星尘不足，再闯一局收集星光吧'); return; }
+        if (res.data && res.data.collection) st.collection = res.data.collection;
+        else {
+          st.collection.stardust = Math.max(0, (st.collection.stardust || 0) - 1);
+          st.collection.litByTheme[theme.id] = [...lit, nextStar.idx].sort((a, b) => a - b);
+        }
+        const sx = colCanvasBox.x + nextStar.x * colCanvasBox.w;
+        const sy = colCanvasBox.y + nextStar.y * colCanvasBox.h;
+        st.colSplash = { themeId: theme.id, x: sx, y: sy, born: Date.now() };
+        audio.claim(2, true);
+        const newCount = (st.collection.litByTheme && st.collection.litByTheme[theme.id] && st.collection.litByTheme[theme.id].length) || (lit.length + 1);
+        if (newCount >= 24) {
+          showToast(`恭喜！「${theme.title}」满星解锁永久纸纹与${theme.frameName || '专属画框'}！`, 3400);
+        }
+      }, 11);
+
+      wxUi.drawPill(ctx, cx + 26 + botBtnW, cy + cardH - 54, botBtnW, 36, '关闭画集', { isNight, font: '12px sans-serif' });
+      hits.addRect('col_close', cx + 26 + botBtnW, cy + cardH - 54, botBtnW, 36, () => { st.modal = null; }, 11);
     }
 
     if (st.modal === 'room') {
@@ -2624,7 +2678,7 @@ function createWeChatApp(options = {}) {
           hits.addRect(`room_invite_${idx}`, sx, sy, cellW, cellH, () => {
             audio.select();
             const code = String(st.roomCode || '7264');
-            share.shareChallenge({ roomCode: code, seed: Number(code) || 7264, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
+            wxShare.shareChallenge({ roomCode: code, seed: Number(code) || 7264, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
             showToast(`已生成房间 #${code} 邀请卡！`);
           }, 11);
         }
@@ -2669,7 +2723,7 @@ function createWeChatApp(options = {}) {
       hits.addRect('room_share', cx + 36 + halfW, startY + 58, halfW, 42, () => {
         audio.select();
         const code = String(st.roomCode || '7264');
-        share.shareChallenge({ roomCode: code, seed: Number(code) || 7264, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
+        wxShare.shareChallenge({ roomCode: code, seed: Number(code) || 7264, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
         showToast(`已拉起房间 #${code} 微信邀请`);
       }, 11);
     }
@@ -2702,6 +2756,25 @@ function createWeChatApp(options = {}) {
     if (st.screen === 'home') {
       renderHome(now);
     } else {
+      const selThemeId = st.collection && st.collection.selectedTheme;
+      if (selThemeId && selThemeId !== 'default') {
+        const tm = CollectionCatalog.getThemeById(selThemeId);
+        if (tm) {
+          ctx.save();
+          ctx.fillStyle = isNight ? (tm.nightPaperHex || '#1D252E') : (tm.boardPaperHex || '#FBF7EA');
+          ctx.globalAlpha = isNight ? 0.55 : 0.42;
+          ctx.fillRect(0, 0, viewW, viewH);
+          if (tm.washRgb) {
+            const wash = ctx.createRadialGradient(viewW * 0.5, viewH * 0.42, 20, viewW * 0.5, viewH * 0.42, Math.max(viewW, viewH) * 0.65);
+            wash.addColorStop(0, `rgba(${tm.washRgb}, ${isNight ? 0.16 : 0.14})`);
+            wash.addColorStop(1, `rgba(${tm.washRgb}, 0)`);
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = wash;
+            ctx.fillRect(0, 0, viewW, viewH);
+          }
+          ctx.restore();
+        }
+      }
       renderGame(now);
     }
 
