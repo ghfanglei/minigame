@@ -52,8 +52,18 @@
   class AdManager {
     constructor(options = {}) {
       this.wxEnv = options.wxEnv || (typeof wx !== 'undefined' ? wx : null);
-      this.isWeChat = Boolean(this.wxEnv && typeof this.wxEnv.createRewardedVideoAd === 'function');
       this.adUnitIdMap = options.adUnitIdMap || {};
+      const sysPlatform = (this.wxEnv && typeof this.wxEnv.getSystemInfoSync === 'function')
+        ? ((this.wxEnv.getSystemInfoSync() || {}).platform || '')
+        : '';
+      const unitId = this.adUnitIdMap.default || 'adunit-thirdstar-reward';
+      const isPlaceholderUnit = !unitId || unitId === 'adunit-thirdstar-reward';
+      this.isWeChat = Boolean(
+        this.wxEnv &&
+        typeof this.wxEnv.createRewardedVideoAd === 'function' &&
+        sysPlatform !== 'devtools' &&
+        !isPlaceholderUnit
+      );
       this.onEventTrack = typeof options.onEventTrack === 'function' ? options.onEventTrack : function () {};
       this.storage = options.storage || (Adapter ? Adapter.createMemoryStorage() : null);
       this.nowFn = typeof options.nowFn === 'function' ? options.nowFn : function () { return Date.now(); };

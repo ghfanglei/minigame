@@ -42,8 +42,8 @@
       name: '微光',
       thinkDelayMs: 620,
       searchDepth: 1,
-      aiLevel: 0.08,
-      randomFlawRate: 0.88,
+      aiLevel: 0.45,
+      randomFlawRate: 0,
       mechanismCount: 0,
       starCount: 8
     },
@@ -52,8 +52,8 @@
       name: '星芒',
       thinkDelayMs: 500,
       searchDepth: 1,
-      aiLevel: 0.68,
-      randomFlawRate: 0.16,
+      aiLevel: 0.78,
+      randomFlawRate: 0,
       mechanismCount: 1,
       starCount: 10
     },
@@ -63,7 +63,7 @@
       thinkDelayMs: 420,
       searchDepth: 2,
       aiLevel: 0.92,
-      randomFlawRate: 0.02,
+      randomFlawRate: 0,
       mechanismCount: 2,
       starCount: 13
     },

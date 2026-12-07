@@ -164,9 +164,26 @@ function createWxTransport(opts = {}) {
   }
 
   async function settleStreak(payload) {
-    const r = await apiRequest('/api/streak/settle', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, data: r.data };
-    const run = loadLocal(LOCAL_STREAK_KEY, null);
+    const isLocalRun = !payload || !payload.runId || String(payload.runId).startsWith('wxlocal_');
+    if (!isLocalRun) {
+      const r = await apiRequest('/api/streak/settle', 'POST', payload);
+      if (r.networkOk && !(r.status === 404 && r.data && r.data.error === 'RUN_NOT_FOUND')) {
+        return { ok: r.ok, data: r.data };
+      }
+    }
+    const run = loadLocal(LOCAL_STREAK_KEY, null) || {
+      runId: 'wxlocal_' + Date.now().toString(36),
+      stageNum: Number(payload && payload.stageNum) || 1,
+      seed: (Math.random() * 0xffffffff) >>> 0 || 1,
+      totalScore: 0,
+      revivedInStage: 0,
+      rerolledInStage: 0,
+      isActive: true,
+      snapshot: null
+    };
+    if (!String(run.runId || '').startsWith('wxlocal_')) {
+      run.runId = 'wxlocal_' + Date.now().toString(36);
+    }
     const won = Boolean(payload._localWon);
     const verifiedScore = Number(payload.reportedScore) || 0;
     const nextTotal = (run ? run.totalScore : 0) + verifiedScore;
@@ -178,7 +195,7 @@ function createWxTransport(opts = {}) {
       run.rerolledInStage = 0;
       run.snapshot = null;
       saveLocal(LOCAL_STREAK_KEY, run);
-      return { ok: true, data: { valid: true, won: true, verifiedScore, totalScore: nextTotal, nextStageNum: run.stageNum, nextSeed: run.seed, earnedStardust: 1 } };
+      return { ok: true, data: { valid: true, won: true, runId: run.runId, verifiedScore, totalScore: nextTotal, nextStageNum: run.stageNum, nextSeed: run.seed, earnedStardust: 1 } };
     }
     if (!won && payload.pendingRevive && run && run.revivedInStage < 1) {
       return { ok: true, data: { valid: true, won: false, canRevive: true, verifiedScore, totalScore: run.totalScore } };

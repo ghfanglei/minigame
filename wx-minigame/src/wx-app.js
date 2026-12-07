@@ -48,6 +48,7 @@ function createWeChatApp(options = {}) {
         ? wxShareMod.parseLaunchQuery
         : fallbackParseLaunchQuery);
   const { createWxTransport } = mods.createWxTransport ? mods : require('./wx-transport.js');
+  const { createWxRoomSocket } = mods.createWxRoomSocket ? mods : require('./wx-room-socket.js');
   const assets = createWxAssets(wxEnv);
 
   const sys = (wxEnv && typeof wxEnv.getSystemInfoSync === 'function')
@@ -120,6 +121,51 @@ function createWeChatApp(options = {}) {
     adapter: Adapter
   });
 
+  const roomSocket = createWxRoomSocket({
+    wxEnv,
+    apiBaseUrl,
+    getClientId: () => st.userId || localUser.userId || 'wx_guest',
+    onStatus: (status) => {
+      st.roomStatus = status;
+    },
+    onError: (msg) => {
+      if (msg) showToast(msg);
+    },
+    onRoomState: (msg) => {
+      const room = msg.room;
+      if (!room) return;
+      st.roomData = room;
+      st.roomCode = room.code || st.roomCode;
+      if (msg.mySeat) st.mySeat = msg.mySeat;
+      if (msg.toast) showToast(msg.toast);
+
+      if (room.status === 'playing' && room.matchState) {
+        const wasGame = st.screen === 'game' && st.mode === 'room';
+        st.mode = 'room';
+        st.screen = 'game';
+        st.modal = null;
+        syncFromEngineState(room.matchState, msg.events || [], !wasGame);
+        if (room.matchState.phase === 'ended' && st.modal !== 'result') {
+          const mySeat = st.mySeat || 1;
+          const myScore = (room.matchState.scores && room.matchState.scores[mySeat]) || 0;
+          const won = room.matchState.winner === mySeat;
+          const isHost = room.hostSeat === mySeat;
+          st.modal = 'result';
+          st.resultInfo = {
+            mode: 'room',
+            badgeText: `好友房 #${room.code}`,
+            headline: won ? '你在好友对战中夺冠！' : '一局愉快的联机观星',
+            sub: `你的得分 ${myScore} 分`,
+            stampScore: myScore,
+            stageScore: myScore,
+            earnedStardust: 0,
+            nextBtnText: isHost ? '再来一局' : '返回房间'
+          };
+        }
+      }
+    }
+  });
+
   const audio = createWxAudio(wxEnv);
 
   const st = {
@@ -154,6 +200,9 @@ function createWeChatApp(options = {}) {
     pendingNextStage: null,
     pendingDoubleBase: 0,
     pendingInitPromise: null,
+    roomData: null,
+    mySeat: 1,
+    roomStatus: 'idle',
     destroyed: false,
 
     // Visual animations & pointer
@@ -317,6 +366,7 @@ function createWeChatApp(options = {}) {
       st.popups = [];
       st.bubbles = [];
       st.shakeStar = null;
+      st.dieAnim = null;
       st.selectedStar = null;
       st.hintEdge = null;
     }
@@ -403,6 +453,15 @@ function createWeChatApp(options = {}) {
       }
       if (Array.isArray(events)) {
         for (const ev of events) {
+          if (ev && (ev.type === 'rolled' || ev.type === 'rerolled') && ev.rolledValue > 0) {
+            st.dieAnim = {
+              seat: ev.seat || es.turn,
+              value: ev.rolledValue,
+              startedAt: now,
+              seed: ((now & 0xff) + ev.rolledValue * 17) & 0xff
+            };
+            if (audio && typeof audio.select === 'function') audio.select();
+          }
           if (ev && ev.type === 'burst_shatter') showToast('破局星爆：震断一条孤立连线！');
           if (ev && ev.type === 'twin_resonance') showToast('双子星共鸣：免费加画一条邻边！');
           if (ev && ev.type === 'void_steal') showToast('噬星漩涡：吸取对手 1 分！');
@@ -464,6 +523,7 @@ function createWeChatApp(options = {}) {
       ? st.activeRun
       : { stageNum: 1, seed: (Math.random() * 0xffffffff) >>> 0 || 1, totalScore: 0, rerolledInStage: 0, revivedInStage: 0 };
 
+    if (restart) st.runId = null;
     st.stageNum = opt.stageNum || 1;
     st.totalScore = opt.totalScore || 0;
     st.rerolledInStage = opt.rerolledInStage || 0;
@@ -477,6 +537,9 @@ function createWeChatApp(options = {}) {
 
     st.pendingInitPromise = (async () => {
       try {
+        if (st.loginPromise) {
+          try { await st.loginPromise; } catch (_) {}
+        }
         let res = await transport.startStreak({
           userId: st.userId,
           nickname: st.nickname,
@@ -511,6 +574,11 @@ function createWeChatApp(options = {}) {
           }
           if (st.screen === 'game' && st.mode === 'streak') {
             syncFromEngineState(es, [], true);
+            if (es.phase === 'ended') {
+              onMatchEnded();
+            } else if (es.turn === 2) {
+              scheduleAiTurn();
+            }
           }
           trackEvent('run_start', { runId: st.runId, stageNum: st.stageNum, resumed: snapLog.length > 0 });
         }
@@ -539,6 +607,9 @@ function createWeChatApp(options = {}) {
 
     st.pendingInitPromise = (async () => {
       try {
+        if (st.loginPromise) {
+          try { await st.loginPromise; } catch (_) {}
+        }
         const info = await transport.fetchDailyPuzzle(st.userId);
         if (!info || !info.seed) return;
         st.dailyInfo = info;
@@ -591,12 +662,14 @@ function createWeChatApp(options = {}) {
     syncFromEngineState(es, [], true);
   }
 
-  function scheduleAiTurn() {
+  function scheduleAiTurn(customDelay) {
     if (!st.engineState || st.screen !== 'game' || st.engineState.phase === 'ended' || st.engineState.turn !== 2) {
       return;
     }
     const cfg = st.engineState.config || {};
-    const delay = Math.max(650, Math.min(900, cfg.thinkDelayMs || 750));
+    const delay = typeof customDelay === 'number'
+      ? customDelay
+      : Math.max(650, Math.min(900, cfg.thinkDelayMs || 750));
     addTimer(() => {
       const es = st.engineState;
       if (!es || st.screen !== 'game' || es.phase === 'ended' || es.turn !== 2) return;
@@ -611,7 +684,7 @@ function createWeChatApp(options = {}) {
         if (es.phase === 'ended') {
           onMatchEnded();
         } else if (es.turn === 2 && es.phase === 'draw') {
-          scheduleAiTurn();
+          scheduleAiTurn(1100);
         }
         return;
       }
@@ -716,6 +789,7 @@ function createWeChatApp(options = {}) {
             _localWon: won
           });
           data = (res && res.data) || {};
+          if (data.runId) st.runId = data.runId;
           canRevive = Boolean(res && res.ok && data.canRevive);
         } catch (_) {}
       }
@@ -805,16 +879,28 @@ function createWeChatApp(options = {}) {
       trackEvent('daily_end', { dateKey, won, score: verified, bestScore: data.bestScore ?? verified });
 
       st.pendingDoubleBase = earnedStardust;
+      const curFreeUsed = data.freeUsed != null ? data.freeUsed : ((st.dailyInfo && st.dailyInfo.freeUsed) || 0) + 1;
+      const curExtraUsed = data.extraUsed != null ? data.extraUsed : ((st.dailyInfo && st.dailyInfo.extraUsed) || 0);
+      const maxExtra = (st.dailyInfo && st.dailyInfo.maxExtra) || 2;
+      const remainExtra = Math.max(0, maxExtra - curExtraUsed);
+      st.dailyInfo = Object.assign({}, st.dailyInfo || { dateKey, maxExtra }, {
+        dateKey,
+        freeUsed: curFreeUsed,
+        extraUsed: curExtraUsed,
+        maxExtra,
+        bestScore: data.bestScore ?? verified
+      });
       st.modal = 'result';
       st.resultInfo = {
         mode: 'daily',
-        badgeText: `每日挑战 · ${dateKey}`,
+        badgeText: `每日星图 · ${dateKey}`,
         headline: won ? '今日星图点亮成功' : StreakConfig.formatGentleEnding(es.seed, es.stars.length),
         sub: `今日最佳 ${data.bestScore ?? verified} 分 · 超越 ${data.beatPercent ?? 0}% 观星旅人`,
         stampScore: verified,
         stageScore: verified,
         earnedStardust,
-        nextBtnText: '返回首页'
+        canRetryDaily: remainExtra > 0,
+        nextBtnText: remainExtra > 0 ? `再挑战一次（剩 ${remainExtra} 次）` : '返回首页'
       };
     }
   }
@@ -822,6 +908,14 @@ function createWeChatApp(options = {}) {
   function executePlayerActionNow(action) {
     const es = st.engineState;
     if (!es || st.screen !== 'game' || es.phase === 'ended') return false;
+    if (st.mode === 'room') {
+      const mySeat = st.mySeat || 1;
+      if (es.turn !== mySeat) return false;
+      const roomAct = Object.assign({}, action, { seat: mySeat });
+      roomSocket.sendAction(roomAct);
+      st.selectedStar = null;
+      return true;
+    }
     const out = Engine.applyAction(es, action);
     if (!out || !out.ok) return false;
     st.actionLog.push(action);
@@ -940,11 +1034,32 @@ function createWeChatApp(options = {}) {
     } catch (_) {}
   }
 
-  function openRoomModal() {
-    if (!st.roomCode) {
-      st.roomCode = String(1000 + Math.floor(Math.random() * 9000));
-    }
+  function openRoomModal(joinCode = null) {
     st.modal = 'room';
+    if (joinCode) {
+      st.roomCode = String(joinCode).trim().toUpperCase();
+      roomSocket.joinRoom(st.roomCode, st.nickname);
+    } else if (!st.roomData) {
+      if (!st.roomCode) st.roomCode = String(1000 + Math.floor(Math.random() * 9000));
+      roomSocket.createRoom(st.nickname, 4);
+    }
+  }
+
+  function handleJoinRoomByCodeTap() {
+    if (!wxEnv || typeof wxEnv.showModal !== 'function') return;
+    wxEnv.showModal({
+      title: '加入好友房间',
+      content: '',
+      editable: true,
+      placeholderText: '输入 4 位房间号',
+      success: (res) => {
+        if (!res || !res.confirm || !res.content) return;
+        const code = String(res.content).trim().toUpperCase();
+        if (!code) return;
+        openRoomModal(code);
+        showToast(`正在加入房间 #${code}…`);
+      }
+    });
   }
 
   function handleNicknameEditTap() {
@@ -1006,13 +1121,30 @@ function createWeChatApp(options = {}) {
 
       ctx.drawImage(homeBg, ox, oy, drawW, drawH);
 
-      // Helper: draw a slice with 140ms scale(0.95) press-bounce animation
+      // Gentle breathing ambient stardust particles for cozy liveliness
+      ctx.save();
+      for (let i = 0; i < 12; i++) {
+        const px = viewW * (0.1 + ((i * 37) % 80) / 100);
+        const baseY = viewH * (0.12 + ((i * 23) % 44) / 100);
+        const floatY = baseY + Math.sin(now * 0.0011 + i * 1.3) * 7;
+        const alpha = 0.2 + 0.35 * (0.5 + 0.5 * Math.sin(now * 0.002 + i * 0.9));
+        const r = 1.6 + (i % 3) * 0.9;
+        ctx.fillStyle = i % 2 === 0
+          ? `rgba(218, 175, 92, ${alpha.toFixed(3)})`
+          : `rgba(146, 184, 214, ${alpha.toFixed(3)})`;
+        ctx.beginPath();
+        ctx.arc(px, floatY, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Helper: draw a slice with subtle breathing (main CTA) & 140ms press-bounce animation
       function drawSliceBtn(id, img, rx, ry, rw, rh, onTap, overlayFn) {
         const x = ox + rx * scale;
         const y = oy + ry * scale;
         const w = rw * scale;
         const h = rh * scale;
-        let btnScale = 1;
+        let btnScale = id === 'home_start' ? (1 + 0.015 * Math.sin(now * 0.0025)) : 1;
         if (st.homePress && st.homePress.id === id) {
           const dt = now - st.homePress.at;
           if (dt >= 0 && dt < 140) {
@@ -1033,13 +1165,13 @@ function createWeChatApp(options = {}) {
         });
       }
 
-      // Top-right sound & moon icons placed safely below WeChat capsule (menuBottom + 12)
-      const iconTop = menuBottom + 12;
+      // Top-left sound & moon icons: completely clear of WeChat top-right capsule
       const iconH = 26;
       const moonW = 24;
       const pauseW = 22;
-      const moonX = viewW - 22 - moonW;
-      const pauseX = moonX - 18 - pauseW;
+      const iconTop = Math.max(safeTop + 10, menuBottom - iconH - 2);
+      const pauseX = 20;
+      const moonX = pauseX + pauseW + 18;
       const pauseImg = assets.get('homeIconPause');
       const moonImg = assets.get('homeIconMoon');
       if (pauseImg) ctx.drawImage(pauseImg, pauseX, iconTop, pauseW, iconH);
@@ -1093,9 +1225,22 @@ function createWeChatApp(options = {}) {
         ctx.fillText(dynamicSub, 0, h * 0.16);
       });
 
+      const dInfo = st.dailyInfo;
+      const dailySub = dInfo && (dInfo.freeUsed >= 1 || (dInfo.bestScore || 0) > 0)
+        ? ((dInfo.extraUsed || 0) >= (dInfo.maxExtra || 2)
+          ? `今日最佳 ${(dInfo.bestScore || 0).toLocaleString()} 分 · 已圆满`
+          : `今日最佳 ${(dInfo.bestScore || 0).toLocaleString()} 分 · 剩 ${Math.max(0, (dInfo.maxExtra || 2) - (dInfo.extraUsed || 0))} 次`)
+        : '全服同题 · 今日可免费挑战';
+
       drawSliceBtn('home_daily', sBtnDaily, 146, 1044, 476, 142, () => {
         audio.select();
         startDailyMatch({});
+      }, (w, h) => {
+        ctx.fillStyle = '#6B5B4B';
+        ctx.font = `500 ${Math.max(10, Math.round(h * 0.14))}px "PingFang SC", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(dailySub, 0, h * 0.28);
       });
 
       drawSliceBtn('home_room', sBtnRoom, 110, 1188, 174, 126, () => {
@@ -1409,13 +1554,13 @@ function createWeChatApp(options = {}) {
         if (mr && typeof mr.bottom === 'number' && mr.bottom > 0) menuBottom = mr.bottom;
       } catch (_) {}
     }
-    const yTop = menuBottom + 10;
+    const yTop = Math.max(menuBottom + 14, safeTop + 56);
     const badgeLabel = st.mode === 'streak'
       ? `连胜 ${st.stageNum}`
       : st.mode === 'tutorial'
         ? `教学 ${st.tutorialStep}/3`
         : st.mode === 'daily'
-          ? '每日星图'
+          ? `每日 ${(st.dailyInfo && st.dailyInfo.dateKey ? st.dailyInfo.dateKey.slice(5).replace('-', '/') : todayBjtKey.slice(5).replace('-', '/'))}`
           : `${es.config.stepLabel || '星图'}`;
 
     // Back chevron "<" + muted gold pill "连胜 X" (strictly matching game-board-ref.jpg)
@@ -1448,6 +1593,10 @@ function createWeChatApp(options = {}) {
           runId: st.runId,
           snapshot: { seed: es.seed, stageNum: st.stageNum, actionLog: st.actionLog }
         }).catch(() => {});
+      }
+      if (st.mode === 'room') {
+        roomSocket.leaveRoom();
+        st.roomData = null;
       }
       st.screen = 'home';
       st.modal = null;
@@ -1844,7 +1993,8 @@ function createWeChatApp(options = {}) {
       hits.addRect('game_reroll', 16, subToolY, 64, 28, () => { if (canReroll) applyPlayerAction({ type: 'reroll', seat: 1 }); });
     }
 
-    const orbCanTap = es.turn === 1 && es.phase === 'roll';
+    const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
+    const orbCanTap = es.turn === mySeat && es.phase === 'roll';
     const orbCy = viewH - 66;
     // Clean circular golden-rimmed watercolor die button (no square box or baked text)
     wxUi.drawPill(ctx, viewW / 2 - 30, orbCy - 30, 60, 60, '', {
@@ -1860,11 +2010,21 @@ function createWeChatApp(options = {}) {
     ctx.textAlign = 'center';
     ctx.fillStyle = isNight ? '#9AA5B4' : '#5B4C3E';
     ctx.font = '12px "PingFang SC", sans-serif';
-    ctx.fillText(es.phase === 'draw' ? `剩余 ${es.stepsLeft} 步` : (es.phase === 'ended' ? '本局完成' : '摇出步数'), viewW / 2, orbCy + 42);
+    const orbLabel = es.phase === 'ended'
+      ? '本局完成'
+      : es.turn !== mySeat
+        ? (es.phase === 'draw' ? `对手剩余 ${es.stepsLeft} 步` : '对手正在掷骰…')
+        : (es.phase === 'draw' ? `剩余 ${es.stepsLeft} 步` : '摇出步数');
+    ctx.fillText(orbLabel, viewW / 2, orbCy + 42);
     ctx.restore();
     hits.addCircle('game_orb', viewW / 2, orbCy, 38, () => {
-      if (orbCanTap) applyPlayerAction({ type: 'roll', seat: 1 });
+      if (orbCanTap) applyPlayerAction({ type: 'roll', seat: mySeat });
     });
+
+    if (st.dieAnim) {
+      wxUi.drawRollingDieOverlay(ctx, boardRect.x + boardRect.w / 2, boardRect.y + boardRect.h * 0.48, st.dieAnim, now, isNight);
+      if (now - st.dieAnim.startedAt > 1100) st.dieAnim = null;
+    }
 
     if (allowBank) {
       wxUi.drawPill(ctx, viewW - 80, subToolY, 64, 28, '留 1 步', { isNight, disabled: !canBank, font: '12px sans-serif' });
@@ -2068,8 +2228,20 @@ function createWeChatApp(options = {}) {
             startStreakMatch({ restart: true });
           }
         } else if (st.mode === 'daily') {
-          st.screen = 'home';
-          refreshProfile();
+          if (info.canRetryDaily) {
+            startDailyMatch({});
+          } else {
+            st.screen = 'home';
+            refreshProfile();
+          }
+        } else if (st.mode === 'room') {
+          const isHost = st.roomData && st.roomData.hostSeat === (st.mySeat || 1);
+          if (isHost) {
+            roomSocket.rematch();
+          } else {
+            st.screen = 'home';
+            st.modal = 'room';
+          }
         } else if (st.mode === 'challenge' && st.challengeInfo) {
           startStageOrChallenge('challenge', st.challengeInfo.seed);
         } else {
@@ -2367,7 +2539,12 @@ function createWeChatApp(options = {}) {
 
       // Back arrow + Title + Luggage tag "房号 XXXX"
       wxUi.drawPill(ctx, cx + 14, cy + 16, 44, 30, '←', { isNight, font: '16px sans-serif' });
-      hits.addRect('room_close', cx + 14, cy + 16, 44, 30, () => { audio.select(); st.modal = null; }, 11);
+      hits.addRect('room_close', cx + 14, cy + 16, 44, 30, () => {
+        audio.select();
+        roomSocket.leaveRoom();
+        st.roomData = null;
+        st.modal = null;
+      }, 11);
 
       ctx.save();
       ctx.textAlign = 'center';
@@ -2383,12 +2560,33 @@ function createWeChatApp(options = {}) {
       const cellGap = 12;
       const cellW = Math.floor((cardW - 36 - cellGap) / 2);
       const cellH = Math.min(138, Math.floor((cardH - 220) / 2));
-      const slots = [
-        { occupied: true, host: true, name: (st.nickname || '小宁').slice(0, 8), tag: '房主', tagFill: 'rgba(154, 186, 134, 0.72)', color: { r: 222, g: 136, b: 108 } },
-        { occupied: true, host: false, name: '星旅友(AI)', tag: '已准备', tagFill: 'rgba(152, 184, 212, 0.72)', color: { r: 146, g: 188, b: 222 } },
-        { occupied: false },
-        { occupied: false }
+      const seatColors = [
+        { r: 222, g: 136, b: 108 },
+        { r: 146, g: 188, b: 222 },
+        { r: 154, g: 186, b: 134 },
+        { r: 188, g: 156, b: 210 }
       ];
+      const roomSeats = (st.roomData && Array.isArray(st.roomData.seats)) ? st.roomData.seats : null;
+      const slots = [0, 1, 2, 3].map((idx) => {
+        if (roomSeats && roomSeats[idx]) {
+          const s = roomSeats[idx];
+          const isOcc = s.type === 'human' || s.type === 'ai';
+          if (!isOcc) return { occupied: false, seat: idx + 1 };
+          const isHost = st.roomData.hostSeat === s.seat;
+          return {
+            occupied: true,
+            host: isHost,
+            name: String(s.name || (s.type === 'ai' ? '星旅友(AI)' : `玩家${s.seat}`)).slice(0, 8),
+            tag: isHost ? '房主' : (s.type === 'ai' ? 'AI补位' : '已加入'),
+            tagFill: isHost ? 'rgba(154, 186, 134, 0.72)' : 'rgba(152, 184, 212, 0.72)',
+            color: seatColors[idx]
+          };
+        }
+        if (idx === 0) {
+          return { occupied: true, host: true, name: (st.nickname || '星旅人').slice(0, 8), tag: '房主', tagFill: 'rgba(154, 186, 134, 0.72)', color: seatColors[0] };
+        }
+        return { occupied: false, seat: idx + 1 };
+      });
       slots.forEach((slot, idx) => {
         const col = idx % 2;
         const row = Math.floor(idx / 2);
@@ -2425,37 +2623,54 @@ function createWeChatApp(options = {}) {
           wxUi.drawDashedStar(ctx, sx + cellW / 2, sy + cellH / 2, 34, isNight, '+\n邀请好友');
           hits.addRect(`room_invite_${idx}`, sx, sy, cellW, cellH, () => {
             audio.select();
-            const seed = Number(st.roomCode || 7264);
-            share.shareChallenge({ seed, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
-            showToast('已生成好友同图战书！');
+            const code = String(st.roomCode || '7264');
+            share.shareChallenge({ roomCode: code, seed: Number(code) || 7264, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
+            showToast(`已生成房间 #${code} 邀请卡！`);
           }, 11);
         }
       });
 
-      // Bottom buttons: 开始对战 (gold) + 发给微信好友 (outline)
+      // Bottom buttons: 开始对战 (gold) + 加入房号 / 发给微信好友
       const startY = cy + cardH - 118;
-      wxUi.drawWatercolorPill(ctx, cx + 28, startY, cardW - 56, 48, '开始对战', {
+      const isHost = !st.roomData || st.roomData.hostSeat === (st.mySeat || 1);
+      wxUi.drawWatercolorPill(ctx, cx + 28, startY, cardW - 56, 48, isHost ? '开始联机对战' : '等待房主开始…', {
         isNight,
         variant: 'gold',
         font: '600 16px serif'
       });
       hits.addRect('room_start', cx + 28, startY, cardW - 56, 48, () => {
         audio.select();
-        const seed = Number(st.roomCode || 7264);
-        st.modal = null;
-        startStageOrChallenge('challenge', seed);
+        if (!isHost) { showToast('等待房主点击开始对战～'); return; }
+        if (st.roomData && roomSocket.isConnected()) {
+          roomSocket.startMatch();
+        } else {
+          const seed = Number(st.roomCode || 7264);
+          st.modal = null;
+          startStageOrChallenge('challenge', seed);
+        }
       }, 11);
 
-      wxUi.drawWatercolorPill(ctx, cx + 28, startY + 58, cardW - 56, 42, '发给微信好友', {
+      const halfW = (cardW - 64) / 2;
+      wxUi.drawWatercolorPill(ctx, cx + 28, startY + 58, halfW, 42, '输入房号加入', {
         isNight,
         variant: 'outline',
-        font: '14px serif'
+        font: '13px serif'
       });
-      hits.addRect('room_share', cx + 28, startY + 58, cardW - 56, 42, () => {
+      hits.addRect('room_join_code', cx + 28, startY + 58, halfW, 42, () => {
         audio.select();
-        const seed = Number(st.roomCode || 7264);
-        share.shareChallenge({ seed, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
-        showToast('已拉起微信好友邀请');
+        handleJoinRoomByCodeTap();
+      }, 11);
+
+      wxUi.drawWatercolorPill(ctx, cx + 36 + halfW, startY + 58, halfW, 42, '发给微信好友', {
+        isNight,
+        variant: 'outline',
+        font: '13px serif'
+      });
+      hits.addRect('room_share', cx + 36 + halfW, startY + 58, halfW, 42, () => {
+        audio.select();
+        const code = String(st.roomCode || '7264');
+        share.shareChallenge({ roomCode: code, seed: Number(code) || 7264, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
+        showToast(`已拉起房间 #${code} 微信邀请`);
       }, 11);
     }
   }
@@ -2530,13 +2745,14 @@ function createWeChatApp(options = {}) {
 
     if (st.modal || st.screen !== 'game' || !st.engineState) return;
     const es = st.engineState;
-    if (es.turn !== 1) return;
+    const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
+    if (es.turn !== mySeat) return;
     if (x < boardRect.x || x > boardRect.x + boardRect.w || y < boardRect.y || y > boardRect.y + boardRect.h) {
       return;
     }
     // Auto-roll when player taps directly on a star during 'roll' phase so connecting never feels blocked!
     if (es.phase === 'roll') {
-      applyPlayerAction({ type: 'roll', seat: 1 });
+      applyPlayerAction({ type: 'roll', seat: mySeat });
       if (!st.engineState || st.engineState.phase !== 'draw') return;
     }
     if (st.engineState.phase !== 'draw') return;
@@ -2610,12 +2826,13 @@ function createWeChatApp(options = {}) {
     if (!st.pointer.dragging) return;
     st.pointer.dragging = false;
     const es = st.engineState;
-    if (!es || st.selectedStar === null || es.turn !== 1 || es.phase !== 'draw') return;
+    const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
+    if (!es || st.selectedStar === null || es.turn !== mySeat || es.phase !== 'draw') return;
     const p = toBoardLogical(x, y);
     const sHit = starHit(p.x, p.y);
     if (sHit !== null && sHit !== st.selectedStar && Engine.isValidEdge(es, st.selectedStar, sHit)) {
       const fromId = st.selectedStar;
-      applyPlayerAction({ type: 'edge', seat: 1, a: fromId, b: sHit });
+      applyPlayerAction({ type: 'edge', seat: mySeat, a: fromId, b: sHit });
     }
   }
 
@@ -2673,7 +2890,10 @@ function createWeChatApp(options = {}) {
 
       unbindShow = Adapter.onShow((opts) => {
         const chal = parseLaunchQuery(opts);
-        if (chal) {
+        if (chal && chal.roomCode) {
+          trackEvent('share_enter', { roomCode: chal.roomCode, inviter: chal.fromName });
+          openRoomModal(chal.roomCode);
+        } else if (chal) {
           st.challengeInfo = chal;
           st.selectedStageIdx = chal.stageIdx;
           trackEvent('share_enter', { seed: chal.seed, inviter: chal.fromName });
@@ -2685,7 +2905,10 @@ function createWeChatApp(options = {}) {
     // Check cold launch query
     if (wxEnv && typeof wxEnv.getLaunchOptionsSync === 'function') {
       const chal = parseLaunchQuery(wxEnv.getLaunchOptionsSync());
-      if (chal) {
+      if (chal && chal.roomCode) {
+        trackEvent('share_enter', { roomCode: chal.roomCode, inviter: chal.fromName });
+        openRoomModal(chal.roomCode);
+      } else if (chal) {
         st.challengeInfo = chal;
         st.selectedStageIdx = chal.stageIdx;
         trackEvent('share_enter', { seed: chal.seed, inviter: chal.fromName });
@@ -2725,10 +2948,15 @@ function createWeChatApp(options = {}) {
       } else {
         await refreshProfile();
       }
+      try {
+        const dInfo = await transport.fetchDailyPuzzle(st.userId);
+        if (dInfo && dInfo.seed) st.dailyInfo = dInfo;
+      } catch (_) {}
       trackEvent('first_screen_ready', { homeMode: st.homeMode, loggedIn: st.loggedIn });
       return st;
     })();
 
+    st.loginPromise = finishBootMeta;
     return finishBootMeta;
   }
 

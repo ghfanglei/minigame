@@ -11,8 +11,6 @@ function buildChallengeQuery(info) {
 function parseLaunchQuery(options) {
   const query = options && options.query ? options.query : options;
   if (!query || typeof query !== 'object') return null;
-  const seedNum = Number(query.seed) >>> 0;
-  if (!(seedNum > 0)) return null;
   let inviter = '好友';
   if (query.inviter) {
     try {
@@ -21,6 +19,14 @@ function parseLaunchQuery(options) {
       inviter = String(query.inviter);
     }
   }
+  if (query.room) {
+    const roomCode = String(query.room).trim().toUpperCase().slice(0, 8);
+    if (roomCode) {
+      return { roomCode, fromName: inviter.slice(0, 10) };
+    }
+  }
+  const seedNum = Number(query.seed) >>> 0;
+  if (!(seedNum > 0)) return null;
   return {
     seed: seedNum,
     targetScore: Math.max(0, Math.floor(Number(query.challengeScore) || 0)),
@@ -36,12 +42,16 @@ function createWxShare(opts = {}) {
 
   function buildShareMessagePayload(overrideInfo) {
     const info = Object.assign({ seed: 20261206, score: 0, name: '星旅人', stageIdx: 2 }, getShareState() || {}, overrideInfo || {});
-    const query = buildChallengeQuery(info);
+    const query = info.roomCode
+      ? `room=${encodeURIComponent(String(info.roomCode))}&inviter=${encodeURIComponent(String(info.name || '星旅人').slice(0, 10))}`
+      : buildChallengeQuery(info);
     const seedTag = String(info.seed % 10000).padStart(4, '0');
     return {
-      title: info.score > 0
-        ? `我在《第三颗星》星图 #${seedTag} 拿到 ${info.score} 分，同一张星图来试试？`
-        : '连点成线 · 围出三角 · 慢慢来点亮第三颗星～',
+      title: info.roomCode
+        ? `我在《第三颗星》开了好友房 #${info.roomCode}，快来一起联机观星！`
+        : (info.score > 0
+          ? `我在《第三颗星》星图 #${seedTag} 拿到 ${info.score} 分，同一张星图来试试？`
+          : '连点成线 · 围出三角 · 慢慢来点亮第三颗星～'),
       query,
       info
     };

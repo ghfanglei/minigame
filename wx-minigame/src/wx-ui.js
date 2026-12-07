@@ -569,6 +569,12 @@ function drawDiePips(ctx, cx, cy, size, value, color) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(value), cx, cy + 0.5);
+  } else if (value === 'idle') {
+    ctx.fillStyle = color;
+    ctx.font = `600 ${Math.round(size * 0.52)}px "PingFang SC", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', cx, cy + 1);
   } else {
     ctx.fillStyle = color;
     for (const [dx, dy] of [[-off * 0.85, -off * 0.85], [0, 0], [off * 0.85, off * 0.85]]) {
@@ -577,6 +583,96 @@ function drawDiePips(ctx, cx, cy, size, value, color) {
       ctx.fill();
     }
   }
+  ctx.restore();
+}
+
+function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
+  if (!anim) return;
+  const elapsed = now - anim.startedAt;
+  const rollMs = 460;
+  const settleMs = 260;
+  const holdMs = 360;
+  const totalMs = rollMs + settleMs + holdMs;
+  if (elapsed < 0 || elapsed > totalMs) return;
+
+  const isPlayer = anim.seat === 1;
+  const accent = isPlayer
+    ? (isNight ? '#F4E8C1' : '#C78A3B')
+    : (isNight ? '#9CC4E4' : '#5E86A6');
+  const cardFill = isNight ? '#243040' : '#FBF7EF';
+
+  let jumpY = 0;
+  let angle = 0;
+  let scale = 1;
+  let alpha = 1;
+  let shownValue = anim.value;
+
+  if (elapsed < rollMs) {
+    const p = elapsed / rollMs;
+    jumpY = -Math.sin(p * Math.PI) * 56;
+    angle = p * Math.PI * 2.4;
+    scale = 0.88 + Math.sin(p * Math.PI) * 0.24;
+    const tick = Math.floor(elapsed / 65);
+    shownValue = ((tick * 5 + anim.seed) % 6) + 1;
+  } else if (elapsed < rollMs + settleMs) {
+    const q = (elapsed - rollMs) / settleMs;
+    jumpY = -Math.sin(q * Math.PI) * 12 * (1 - q);
+    angle = (1 - q) * 0.18;
+    scale = 1 + Math.sin(q * Math.PI) * 0.18;
+    shownValue = anim.value;
+  } else {
+    const r = (elapsed - rollMs - settleMs) / holdMs;
+    alpha = r > 0.55 ? Math.max(0, 1 - (r - 0.55) / 0.45) : 1;
+    shownValue = anim.value;
+  }
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Ground shadow
+  const shadowScale = Math.max(0.45, 1 + jumpY / 110);
+  ctx.fillStyle = isNight ? 'rgba(0,0,0,0.45)' : 'rgba(74, 64, 54, 0.22)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + 34, 28 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 3D-feel tumbling die body
+  const dieSize = 58;
+  ctx.save();
+  ctx.translate(cx, cy + jumpY);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+
+  roundRectPath(ctx, -dieSize / 2, -dieSize / 2, dieSize, dieSize, 13);
+  ctx.fillStyle = cardFill;
+  ctx.fill();
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Inner highlight rim
+  roundRectPath(ctx, -dieSize / 2 + 3, -dieSize / 2 + 3, dieSize - 6, dieSize - 6, 10);
+  ctx.strokeStyle = isNight ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.75)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  drawDiePips(ctx, 0, 0, dieSize - 10, shownValue, accent);
+  ctx.restore();
+
+  // Label pill once settled (or rolling)
+  const label = elapsed < rollMs
+    ? (isPlayer ? '掷骰中…' : '对手掷骰中…')
+    : (isPlayer ? `你掷出 ${anim.value} 点` : `对手掷出 ${anim.value} 点`);
+  drawPill(ctx, cx - 64, cy + 48, 128, 28, label, {
+    isNight,
+    radius: 14,
+    fill: isNight ? 'rgba(26, 35, 48, 0.92)' : 'rgba(251, 247, 239, 0.94)',
+    stroke: accent,
+    lineWidth: 1.4,
+    textColor: isNight ? '#F4E8C1' : '#4A4036',
+    font: '600 13px "PingFang SC", sans-serif'
+  });
+
   ctx.restore();
 }
 
@@ -643,6 +739,7 @@ module.exports = {
   drawLuggageTag,
   drawDashedStar,
   drawDiePips,
+  drawRollingDieOverlay,
   drawToast,
   HitRegistry
 };

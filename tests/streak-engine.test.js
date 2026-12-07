@@ -167,9 +167,13 @@ test('streak mode enforces commercial combo scoring, isolated assimilation scori
 test('tutorial 3-step scripted boards resolve within single step and teach basics, assimilation, and x2 combo', () => {
   const Engine = require('../engine.js');
 
-  // Tutorial Step 1: 3 stars, 1 click closes first triangle and ends match
+  // Tutorial Step 1: 3 stars, roll then 1 click closes first triangle and ends match
   const t1 = Engine.createMatchState({ mode: 'tutorial', tutorialStep: 1 });
   assert.equal(t1.stars.length, 3);
+  assert.equal(t1.phase, 'roll');
+  assert.equal(t1.stepsLeft, 0);
+  const roll1 = Engine.applyAction(t1, { seat: 1, type: 'roll' });
+  assert.equal(roll1.ok, true);
   assert.equal(t1.phase, 'draw');
   assert.equal(t1.stepsLeft, 1);
   const moves1 = Engine.getAllValidMoves(t1);
@@ -179,11 +183,13 @@ test('tutorial 3-step scripted boards resolve within single step and teach basic
   assert.equal(t1.triangles.length, 1);
   assert.equal(t1.phase, 'ended');
 
-  // Tutorial Step 2: 4 stars, opponent triangle assimilates on shared edge completion
+  // Tutorial Step 2: 4 stars, roll then opponent triangle assimilates on shared edge completion
   const t2 = Engine.createMatchState({ mode: 'tutorial', tutorialStep: 2 });
   assert.equal(t2.stars.length, 4);
   assert.equal(t2.triangles.length, 1);
   assert.equal(t2.triangles[0].owner, 2);
+  assert.equal(t2.phase, 'roll');
+  assert.equal(Engine.applyAction(t2, { seat: 1, type: 'roll' }).ok, true);
   assert.equal(t2.phase, 'draw');
   const target2 = Engine.getAllValidMoves(t2).find(([a, b]) => Engine.findNewTriangles(t2, a, b).length > 0);
   assert.ok(target2);
@@ -193,9 +199,11 @@ test('tutorial 3-step scripted boards resolve within single step and teach basic
   assert.ok(t2.triangles.every(tr => tr.owner === 1), 'opponent triangle should be assimilated to player 1');
   assert.equal(t2.phase, 'ended');
 
-  // Tutorial Step 3: 5 stars, closing center spine yields 2 triangles at once
+  // Tutorial Step 3: 5 stars, roll then closing center spine yields 2 triangles at once
   const t3 = Engine.createMatchState({ mode: 'tutorial', tutorialStep: 3 });
   assert.equal(t3.stars.length, 5);
+  assert.equal(t3.phase, 'roll');
+  assert.equal(Engine.applyAction(t3, { seat: 1, type: 'roll' }).ok, true);
   assert.equal(t3.phase, 'draw');
   const spineMove = Engine.getAllValidMoves(t3).find(([a, b]) => Engine.findNewTriangles(t3, a, b).length === 2);
   assert.ok(spineMove, 'expected a shared spine move forming 2 triangles simultaneously');

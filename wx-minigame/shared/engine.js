@@ -830,10 +830,10 @@
         edges,
         triangles,
         turn: 1,
-        phase: 'draw',
-        rolledValue: 1,
+        phase: 'roll',
+        rolledValue: 0,
         turnBanked: 0,
-        stepsLeft: 1,
+        stepsLeft: 0,
         drewThisTurn: false,
         scores,
         rerolls: { 1: 0, 2: 0 },
@@ -1351,7 +1351,9 @@
       }
 
       let raw = nextFairDie(state, seat);
-      if (state.mode === 'streak' && state.stageNum === 1 && seat === 1 && !state._openingRolled) {
+      if (state.mode === 'tutorial') {
+        raw = 1;
+      } else if (state.mode === 'streak' && state.stageNum === 1 && seat === 1 && !state._openingRolled) {
         state._openingRolled = true;
         raw = (raw % 2 === 0) ? 4 : 3;
       } else if (state.mode === 'streak' && seat === 2) {
@@ -1742,13 +1744,14 @@
     const isExplicitSkill = typeof skill === 'number' && !Number.isNaN(skill);
     const flawRate = (!isExplicitSkill && state.config && typeof state.config.randomFlawRate === 'number')
       ? state.config.randomFlawRate
-      : (effectiveSkill <= 0.15 ? 0.88 : 0);
+      : 0;
 
     if (!isExplicitSkill && flawRate > 0 && rng() < flawRate) {
-      const nonScoring = moves.filter(([u, v]) => findNewTriangles(state, u, v).length === 0);
-      const pool = nonScoring.length > 0 ? nonScoring : moves;
-      const pick = pool[Math.floor(rng() * pool.length)];
-      return { type: 'edge', a: pick[0], b: pick[1] };
+      const scoring = moves.filter(([u, v]) => findNewTriangles(state, u, v).length > 0);
+      if (scoring.length === 0) {
+        const pick = moves[Math.floor(rng() * moves.length)];
+        return { type: 'edge', a: pick[0], b: pick[1] };
+      }
     }
 
     const searchDepth = state.config && typeof state.config.searchDepth === 'number'
