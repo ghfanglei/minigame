@@ -112,7 +112,11 @@ function createAppServer(opts = {}) {
 
   const leaderboard = loadLeaderboard(leaderboardFile);
   const sqliteRepo = new SqliteGameRepo(dbFile);
-  const roomManager = new RoomManager();
+  const parsedMaxRooms = Number(opts.maxRooms ?? process.env.MAX_ACTIVE_ROOMS);
+  const maxRooms = Number.isInteger(parsedMaxRooms) && parsedMaxRooms > 0 ? parsedMaxRooms : 500;
+  const parsedIdleTtl = Number(opts.roomIdleTtlMs ?? process.env.ROOM_IDLE_TTL_MS);
+  const roomIdleTtlMs = Number.isFinite(parsedIdleTtl) && parsedIdleTtl > 0 ? parsedIdleTtl : 30 * 60 * 1000;
+  const roomManager = new RoomManager({ maxRooms, roomIdleTtlMs });
 
   // Track active WebSocket connections
   const clients = new Set(); // Set<socket>
@@ -440,7 +444,18 @@ function createAppServer(opts = {}) {
     try {
       sqliteRepo.scores.settleExpiredRuns(24);
     } catch (_) {}
-  }, 600000);
+    try {
+      const pruned = roomManager.pruneIdleRooms(Date.now());
+      if (pruned.length > 0) {
+        const prunedSet = new Set(pruned);
+        for (const meta of socketMeta.values()) {
+          if (meta && meta.code && prunedSet.has(meta.code)) {
+            meta.code = null;
+          }
+        }
+      }
+    } catch (_) {}
+  }, 300000);
   if (expireTimer.unref) expireTimer.unref();
 
   async function close() {

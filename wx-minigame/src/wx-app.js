@@ -129,7 +129,7 @@ function createWeChatApp(options = {}) {
       st.roomStatus = status;
     },
     onError: (msg) => {
-      if (msg) showToast(msg);
+      if (msg) showToast(formatRoomError(msg));
     },
     onRoomState: (msg) => {
       const room = msg.room;
@@ -1045,17 +1045,38 @@ function createWeChatApp(options = {}) {
     }
   }
 
+  const ROOM_ERROR_MESSAGES = {
+    invalid_preset: '房间模式配置无效，请重试',
+    invalid_client: '玩家身份异常，请重新进入',
+    invalid_max_players: '房间人数设置无效',
+    rooms_full: '当前房间已满，请稍后再试',
+    room_not_found: '未找到该房间，请检查 4 位房号',
+    room_full: '该房间人数已满',
+    match_already_started: '对局已开始，无法加入',
+    not_host: '仅房主可执行此操作',
+    not_enough_players: '至少需要 2 位玩家才能开始',
+    cannot_evict_human: '无法减少人数，请先等待玩家离开'
+  };
+
+  function formatRoomError(code) {
+    const key = String(code || '').trim();
+    return ROOM_ERROR_MESSAGES[key] || key || '房间操作失败，请重试';
+  }
+
   function handleJoinRoomByCodeTap() {
     if (!wxEnv || typeof wxEnv.showModal !== 'function') return;
     wxEnv.showModal({
       title: '加入好友房间',
       content: '',
       editable: true,
-      placeholderText: '输入 4 位房间号',
+      placeholderText: '请输入 4 位数字房间号',
       success: (res) => {
-        if (!res || !res.confirm || !res.content) return;
-        const code = String(res.content).trim().toUpperCase();
-        if (!code) return;
+        if (!res || !res.confirm) return;
+        const code = String(res.content || '').replace(/\s+/g, '');
+        if (!/^\d{4}$/.test(code)) {
+          showToast('请输入 4 位数字房间号');
+          return;
+        }
         openRoomModal(code);
         showToast(`正在加入房间 #${code}…`);
       }
@@ -2419,8 +2440,9 @@ function createWeChatApp(options = {}) {
       });
 
       // Constellation canvas preview area + progress bar
-      const progY = cy + 128;
-      const progW = cardW - 36;
+      const progY = cy + 132;
+      const progLabelW = 68;
+      const progW = Math.max(80, cardW - 36 - progLabelW);
       const progRatio = Math.min(1, lit.length / 24);
       ctx.save();
       wxUi.roundRectPath(ctx, cx + 18, progY, progW, 6, 3);
@@ -2432,12 +2454,13 @@ function createWeChatApp(options = {}) {
         ctx.fill();
       }
       ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = isNight ? '#9AA5B4' : '#7A7269';
       ctx.font = '10.5px sans-serif';
-      ctx.fillText(`进度 ${lit.length}/24`, cx + cardW - 18, progY - 4);
+      ctx.fillText(`进度 ${lit.length}/24`, cx + cardW - 18, progY + 3);
       ctx.restore();
 
-      colCanvasBox = { x: cx + 18, y: cy + 140, w: cardW - 36, h: cardH - 262 };
+      colCanvasBox = { x: cx + 18, y: cy + 146, w: cardW - 36, h: cardH - 268 };
       wxUi.drawCard(ctx, colCanvasBox.x, colCanvasBox.y, colCanvasBox.w, colCanvasBox.h, {
         isNight,
         radius: 14,

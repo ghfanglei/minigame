@@ -119,7 +119,7 @@ function createWxRoomSocket({ wxEnv, apiBaseUrl, getClientId, onRoomState, onErr
     connect,
     close,
     isConnected: () => open,
-    createRoom: (name, maxPlayers = 4) => send({ type: 'create_room', name, maxPlayers, presetKey: 'classic' }),
+    createRoom: (name, maxPlayers = 4, presetKey = 'pulsar') => send({ type: 'create_room', name, maxPlayers, presetKey }),
     joinRoom: (code, name) => {
       currentCode = String(code || '').trim().toUpperCase();
       send({ type: 'join_room', code: currentCode, name });

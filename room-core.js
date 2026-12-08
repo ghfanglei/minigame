@@ -72,6 +72,12 @@
       }
       this.onRoomChanged = typeof opts.onRoomChanged === 'function' ? opts.onRoomChanged : null;
       this.nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : () => Date.now();
+      this.maxRooms = Number.isInteger(opts.maxRooms) && opts.maxRooms > 0
+        ? Math.min(opts.maxRooms, 9000)
+        : 9000;
+      this.roomIdleTtlMs = Number.isFinite(opts.roomIdleTtlMs) && opts.roomIdleTtlMs > 0
+        ? opts.roomIdleTtlMs
+        : 30 * 60 * 1000;
       this.rooms = new Map();
       this._codeSeq = 0;
     }
@@ -86,8 +92,24 @@
       }
     }
 
+    pruneIdleRooms(now) {
+      const ts = this._now(now);
+      const removed = [];
+      for (const [code, room] of this.rooms.entries()) {
+        const lastActive = Number(room.updatedAt || room.createdAt || 0);
+        if (ts - lastActive >= this.roomIdleTtlMs) {
+          this.rooms.delete(code);
+          removed.push(code);
+        }
+      }
+      return removed;
+    }
+
     _generateCode(ts) {
-      if (this.rooms.size >= 9000) return null;
+      if (this.rooms.size >= this.maxRooms) {
+        this.pruneIdleRooms(ts);
+      }
+      if (this.rooms.size >= this.maxRooms) return null;
       this._codeSeq = (this._codeSeq + 1) >>> 0;
       const base = ((Math.floor(Math.random() * 9000) + (ts >>> 0) + this._codeSeq) % 9000 + 9000) % 9000;
       for (let offset = 0; offset < 9000; offset++) {
