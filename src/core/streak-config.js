@@ -102,6 +102,105 @@
     '星轨绘师'
   ];
 
+  const STORYBOOK_RIVALS = [
+    {
+      minStage: 1,
+      maxStage: 2,
+      id: 'sleepy_owl',
+      name: '爱打盹的小猫头鹰',
+      winLines: [
+        '咕呜…我才眯了一小会儿，你已经把整片星图点亮啦！',
+        '翅膀都还没展开呢，你的笔尖可真轻巧呀。'
+      ],
+      loseLines: [
+        '别急别急，打个哈欠歇一会，下一局星星会自己靠过来的。',
+        '刚才那几笔已经很温柔啦，今夜的月光记着你的努力呢。'
+      ]
+    },
+    {
+      minStage: 3,
+      maxStage: 4,
+      id: 'lost_fox',
+      name: '迷路的小狐狸',
+      winLines: [
+        '哇！顺着你画出来的三角星路，我一下子就找到回家的方向啦！',
+        '尾巴尖都在发光呢，你比森林里的指南针还要准！'
+      ],
+      loseLines: [
+        '迷路也没关系呀，我们一起在星图边坐一会儿再出发吧。',
+        '差一点点就围住那颗亮星了，下次我把好路线偷偷留给你。'
+      ]
+    },
+    {
+      minStage: 5,
+      maxStage: 7,
+      id: 'lighthouse_keeper',
+      name: '守灯塔的老人',
+      winLines: [
+        '呵呵，看了几十年星海，很少见到这样沉稳又灵气的笔法。',
+        '今晚灯塔不必再转了，你的星图已经照亮整片港湾。'
+      ],
+      loseLines: [
+        '风浪大时偶尔偏航很寻常，收好这盏微光，潮平后再启程。',
+        '你已经守住不少星域了，好水手都懂得在雾夜里慢慢来。'
+      ]
+    },
+    {
+      minStage: 8,
+      maxStage: Infinity,
+      id: 'cloud_weaver_cat',
+      name: '云端织星猫',
+      winLines: [
+        '喵呜～连我藏在云缝里的星线都被你织成锦缎了，甘拜下风！',
+        '踩着云朵为你鼓掌，这幅星图值得挂在银河最亮的一角。'
+      ],
+      loseLines: [
+        '喵～能走到云端与我共绘星图的旅人可不多，揉揉爪子再试一局吧。',
+        '云海里的星线本就爱捉迷藏，你已经摸到它们的脾气啦。'
+      ]
+    }
+  ];
+
+  const CONSTELLATION_NAMES = [
+    '折纸船',
+    '萤火灯笼',
+    '风铃小窗',
+    '云朵纸鸢',
+    '晚风茶壶',
+    '月光贝壳',
+    '暖炉松果',
+    '星河小伞',
+    '蒲公英信',
+    '琥珀沙漏',
+    '露珠风车',
+    '银杏书签'
+  ];
+
+  function getRivalProfile(stageNum) {
+    const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
+    for (let i = 0; i < STORYBOOK_RIVALS.length; i++) {
+      const r = STORYBOOK_RIVALS[i];
+      if (stage >= r.minStage && stage <= r.maxStage) return r;
+    }
+    return STORYBOOK_RIVALS[0];
+  }
+
+  function formatRivalQuote(stageNum, won, seed) {
+    const rival = getRivalProfile(stageNum);
+    const pool = won ? rival.winLines : rival.loseLines;
+    const idx = Math.abs(((seed == null ? 1 : seed) >>> 0) % pool.length);
+    return {
+      id: rival.id,
+      name: rival.name,
+      quote: pool[idx]
+    };
+  }
+
+  function formatConstellationTitle(seed) {
+    const idx = Math.abs(((seed == null ? 1 : seed) >>> 0) % CONSTELLATION_NAMES.length);
+    return `《今夜 · ${CONSTELLATION_NAMES[idx]}》`;
+  }
+
   function mulberry32(seed) {
     let a = seed >>> 0;
     return function () {
@@ -210,8 +309,13 @@
     MECHANISM_LABELS: MECHANISM_LABELS,
     GENTLE_ENDINGS: GENTLE_ENDINGS,
     HONOR_TITLES: HONOR_TITLES,
+    STORYBOOK_RIVALS: STORYBOOK_RIVALS,
+    CONSTELLATION_NAMES: CONSTELLATION_NAMES,
     getStageProfile: getStageProfile,
     rollReplacementSeed: rollReplacementSeed,
-    formatGentleEnding: formatGentleEnding
+    formatGentleEnding: formatGentleEnding,
+    getRivalProfile: getRivalProfile,
+    formatRivalQuote: formatRivalQuote,
+    formatConstellationTitle: formatConstellationTitle
   };
 });

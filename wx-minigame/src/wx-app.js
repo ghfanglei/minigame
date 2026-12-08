@@ -92,12 +92,17 @@ function createWeChatApp(options = {}) {
     theme: 'dawn',
     firstDayKey: todayBjtKey,
     totalGamesPlayed: 0,
-    tutorialDone: false
+    tutorialDone: false,
+    bestScore: 0,
+    achievements: {}
   };
   try {
     const rawProg = storage && storage.getItem(PROGRESS_KEY);
     if (rawProg) {
       savedProgress = Object.assign({}, savedProgress, JSON.parse(rawProg));
+      if (!savedProgress.achievements || typeof savedProgress.achievements !== 'object') {
+        savedProgress.achievements = {};
+      }
     }
   } catch (_) {}
 
@@ -150,8 +155,14 @@ function createWeChatApp(options = {}) {
           const myScore = (room.matchState.scores && room.matchState.scores[mySeat]) || 0;
           const won = room.matchState.winner === mySeat;
           const isHost = room.hostSeat === mySeat;
-          st.modal = 'result';
-          st.resultInfo = {
+          const rich = buildResultEnrichment(room.matchState, {
+            mode: 'room',
+            won,
+            stageNum: 1,
+            finalScore: myScore,
+            earnedStardust: 0
+          });
+          presentResultModal(Object.assign({
             mode: 'room',
             badgeText: `好友房 #${room.code}`,
             headline: won ? '你在好友对战中夺冠！' : '一局愉快的联机观星',
@@ -160,7 +171,7 @@ function createWeChatApp(options = {}) {
             stageScore: myScore,
             earnedStardust: 0,
             nextBtnText: isHost ? '再来一局' : '返回房间'
-          };
+          }, rich));
         }
       }
     }
@@ -223,6 +234,9 @@ function createWeChatApp(options = {}) {
     modal: null,
     rescueInfo: null,
     resultInfo: null,
+    matchHighlights: { maxComboInMove: 0, maxAssimilateInMove: 0 },
+    endPauseAt: 0,
+    resultOpenedAt: 0,
     lbType: 'daily',
     lbData: { top: [], me: { rank: -1, bestScore: 0, totalPlayers: 0 }, nextRival: null },
     colThemeId: 'spring_kite',
@@ -268,8 +282,29 @@ function createWeChatApp(options = {}) {
     }
   });
 
+  function computeGameLayout() {
+    let menuBottom = safeTop + 34;
+    if (wxEnv && typeof wxEnv.getMenuButtonBoundingClientRect === 'function') {
+      try {
+        const mr = wxEnv.getMenuButtonBoundingClientRect();
+        if (mr && typeof mr.bottom === 'number' && mr.bottom > 0) menuBottom = mr.bottom;
+      } catch (_) {}
+    }
+    const yTop = Math.max(menuBottom + 14, safeTop + 56);
+    const stripY = yTop + 42;
+    const boardTop = stripY + 42;
+    const footerH = 112;
+    const boardH = Math.max(250, viewH - boardTop - footerH - 16);
+    return {
+      menuBottom,
+      yTop,
+      stripY,
+      boardRect: { x: 14, y: boardTop, w: viewW - 28, h: boardH }
+    };
+  }
+
   const hits = new wxUi.HitRegistry();
-  let boardRect = { x: 12, y: safeTop + 98, w: viewW - 24, h: Math.max(260, viewH - (safeTop + 98) - 108) };
+  let boardRect = computeGameLayout().boardRect;
   let colCanvasBox = { x: 0, y: 0, w: 280, h: 200 };
   const timers = new Set();
 
@@ -352,10 +387,15 @@ function createWeChatApp(options = {}) {
 
   function syncFromEngineState(es, events = [], isFresh = false) {
     if (!es) return;
+    const prevTurn = st.engineState ? st.engineState.turn : null;
     st.engineState = es;
     const now = Date.now();
     const prevCount = Object.keys(st.edgeBorn).length;
     const isNight = savedProgress.theme === 'night';
+
+    if (isFresh || (prevTurn !== null && prevTurn !== es.turn)) {
+      if (typeof audio.resetTurnCombo === 'function') audio.resetTurnCombo();
+    }
 
     if (isFresh) {
       st.edgeBorn = {};
@@ -369,6 +409,8 @@ function createWeChatApp(options = {}) {
       st.dieAnim = null;
       st.selectedStar = null;
       st.hintEdge = null;
+      st.matchHighlights = { maxComboInMove: 0, maxAssimilateInMove: 0 };
+      st.endPauseAt = 0;
     }
 
     const nextEdgeKeys = new Set();
@@ -385,7 +427,10 @@ function createWeChatApp(options = {}) {
 
     let newTriCount = 0;
     let assimilatedCount = 0;
+    let playerNewTris = 0;
+    let playerAssimilated = 0;
     let hasSpecial = false;
+    const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
     const nextTriKeys = new Set();
 
     for (const t of es.triangles || []) {
@@ -396,6 +441,7 @@ function createWeChatApp(options = {}) {
         st.triAnim[k] = { owner: t.owner, createdAt: isFresh ? 0 : now };
         if (!isFresh) {
           newTriCount++;
+          if (t.owner === mySeat) playerNewTris++;
           if (t.hasGold || (t.pulsarIds && t.pulsarIds.length)) hasSpecial = true;
           setStarMood(t.a, 'happy', 320, 0);
           setStarMood(t.b, 'happy', 320, 0);
@@ -409,6 +455,7 @@ function createWeChatApp(options = {}) {
         }
       } else if (prev.owner !== t.owner) {
         assimilatedCount++;
+        if (t.owner === mySeat) playerAssimilated++;
         st.triAnim[k] = {
           owner: t.owner,
           prevOwner: prev.owner,
@@ -419,6 +466,18 @@ function createWeChatApp(options = {}) {
         setStarMood(t.b, 'sad', 200, 0); setStarMood(t.b, 'happy', 300, 200);
         setStarMood(t.c, 'sad', 200, 0); setStarMood(t.c, 'happy', 300, 200);
         if (t.cx != null && t.cy != null) spawnSparkles(t.cx, t.cy, 6);
+      }
+    }
+    if (!isFresh) {
+      if (!st.matchHighlights) st.matchHighlights = { maxComboInMove: 0, maxAssimilateInMove: 0 };
+      if (playerNewTris > st.matchHighlights.maxComboInMove) {
+        st.matchHighlights.maxComboInMove = playerNewTris;
+      }
+      if (playerAssimilated > st.matchHighlights.maxAssimilateInMove) {
+        st.matchHighlights.maxAssimilateInMove = playerAssimilated;
+      }
+      if (es.phase === 'ended' && !st.endPauseAt) {
+        st.endPauseAt = now;
       }
     }
     for (const k of Object.keys(st.triAnim)) {
@@ -443,7 +502,7 @@ function createWeChatApp(options = {}) {
     if (!isFresh) {
       if (assimilatedCount > 0) {
         audio.assimilate();
-        if (Adapter) Adapter.vibrate('medium', wxEnv);
+        if (Adapter) Adapter.vibrate(newTriCount >= 2 ? 'medium' : 'light', wxEnv);
         showToast(`星域同化！翻转 ${assimilatedCount} 处三角`);
       } else if (newTriCount > 0) {
         audio.claim(newTriCount, hasSpecial);
@@ -535,7 +594,7 @@ function createWeChatApp(options = {}) {
     const esOpt = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: opt.seed });
     syncFromEngineState(esOpt, [], true);
 
-    st.pendingInitPromise = (async () => {
+    const initPromise = (async () => {
       try {
         if (st.loginPromise) {
           try { await st.loginPromise; } catch (_) {}
@@ -563,30 +622,54 @@ function createWeChatApp(options = {}) {
           st.revivedInStage = d.revivedInStage || 0;
           st.activeRun = d;
 
-          const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed });
-          const snapLog = (d.snapshot && !d.snapshot.pendingLoss && Array.isArray(d.snapshot.actionLog))
-            ? d.snapshot.actionLog
-            : [];
-          st.actionLog = [];
-          for (const act of snapLog) {
-            const out = Engine.applyAction(es, act);
-            if (out && out.ok) st.actionLog.push(act);
-          }
           if (st.screen === 'game' && st.mode === 'streak') {
-            syncFromEngineState(es, [], true);
-            if (es.phase === 'ended') {
-              onMatchEnded();
-            } else if (es.turn === 2) {
-              scheduleAiTurn();
+            const snapLog = (d.snapshot && !d.snapshot.pendingLoss && Array.isArray(d.snapshot.actionLog))
+              ? d.snapshot.actionLog
+              : [];
+            const playerAlreadyActed = st.actionLog.length > 0;
+            const sameSeed = Boolean(st.engineState && st.engineState.seed === d.seed);
+
+            if (snapLog.length === 0 && playerAlreadyActed) {
+              if (!sameSeed && st.actionLog.every((a) => a && a.type === 'roll')) {
+                const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed });
+                const prevActions = st.actionLog.slice();
+                st.actionLog = [];
+                let lastEvents = [];
+                for (const act of prevActions) {
+                  const out = Engine.applyAction(es, act);
+                  if (out && out.ok) {
+                    st.actionLog.push(act);
+                    lastEvents = out.events || [];
+                  }
+                }
+                syncFromEngineState(es, lastEvents, false);
+              }
+            } else {
+              const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed });
+              st.actionLog = [];
+              for (const act of snapLog) {
+                const out = Engine.applyAction(es, act);
+                if (out && out.ok) st.actionLog.push(act);
+              }
+              syncFromEngineState(es, [], true);
+              if (es.phase === 'ended') {
+                onMatchEnded();
+              } else if (es.turn === 2) {
+                scheduleAiTurn();
+              }
             }
+            trackEvent('run_start', { runId: st.runId, stageNum: st.stageNum, resumed: snapLog.length > 0 });
           }
-          trackEvent('run_start', { runId: st.runId, stageNum: st.stageNum, resumed: snapLog.length > 0 });
         }
         const lb = await transport.fetchLeaderboard('daily', st.userId);
         st.nextRival = (lb && lb.nextRival) ? lb.nextRival : null;
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        if (st.pendingInitPromise === initPromise) st.pendingInitPromise = null;
+      }
     })();
-    return st.pendingInitPromise;
+    st.pendingInitPromise = initPromise;
+    return initPromise;
   }
 
   function startDailyMatch({ adToken = null } = {}) {
@@ -605,7 +688,7 @@ function createWeChatApp(options = {}) {
     const esOpt = Engine.createMatchState({ mode: 'daily', seed: fallbackSeed });
     syncFromEngineState(esOpt, [], true);
 
-    st.pendingInitPromise = (async () => {
+    const initPromise = (async () => {
       try {
         if (st.loginPromise) {
           try { await st.loginPromise; } catch (_) {}
@@ -635,14 +718,21 @@ function createWeChatApp(options = {}) {
         }
 
         if (st.screen === 'game' && st.mode === 'daily') {
-          const es = Engine.createMatchState({ mode: 'daily', seed: info.seed });
-          st.actionLog = [];
-          syncFromEngineState(es, [], true);
+          const sameSeed = Boolean(st.engineState && st.engineState.seed === info.seed);
+          if (!(sameSeed && st.actionLog.length > 0)) {
+            const es = Engine.createMatchState({ mode: 'daily', seed: info.seed });
+            st.actionLog = [];
+            syncFromEngineState(es, [], true);
+          }
           trackEvent('daily_start', { dateKey: info.dateKey, seed: info.seed, isExtra: info.freeUsed >= 1 });
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        if (st.pendingInitPromise === initPromise) st.pendingInitPromise = null;
+      }
     })();
-    return st.pendingInitPromise;
+    st.pendingInitPromise = initPromise;
+    return initPromise;
   }
 
   function startStageOrChallenge(mode, customSeed = null) {
@@ -712,9 +802,137 @@ function createWeChatApp(options = {}) {
     }, delay);
   }
 
+  function formatHighlightLine(es, highlights) {
+    const hl = highlights || { maxComboInMove: 0, maxAssimilateInMove: 0 };
+    if (hl.maxAssimilateInMove >= 1) {
+      return `高光：一笔同化 ${hl.maxAssimilateInMove} 处星域`;
+    }
+    if (hl.maxComboInMove >= 2) {
+      return `高光：一笔连成 ${hl.maxComboInMove} 处星域`;
+    }
+    const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
+    const triCnt = (es && (es.playerTrisCount || (es.scores && es.scores[mySeat]))) || 0;
+    if (triCnt > 0) {
+      return `高光：亲手点亮 ${triCnt} 处水彩星域`;
+    }
+    return '高光：静静绘完今夜的星轨';
+  }
+
+  function evaluateAchievements({ won, finalScore, stageNum, mode, highlights }) {
+    if (!savedProgress.achievements || typeof savedProgress.achievements !== 'object') {
+      savedProgress.achievements = {};
+    }
+    const ach = savedProgress.achievements;
+    const hl = highlights || { maxComboInMove: 0, maxAssimilateInMove: 0 };
+    const newlyEarned = [];
+
+    if (hl.maxAssimilateInMove >= 1 && won && !ach.first_assimilate_win) {
+      ach.first_assimilate_win = true;
+      newlyEarned.push({ id: 'first_assimilate_win', label: '同化反杀', color: '#8B6CA8' });
+    }
+    if (hl.maxComboInMove >= 2 && !ach.first_double_combo) {
+      ach.first_double_combo = true;
+      newlyEarned.push({ id: 'first_double_combo', label: '一笔双响', color: '#D97D64' });
+    }
+    if (mode === 'streak' && won) {
+      if (stageNum >= 8 && !ach.streak_8) {
+        ach.streak_8 = true;
+        newlyEarned.push({ id: 'streak_8', label: '八连星云', color: '#B57B2E' });
+      } else if (stageNum >= 5 && !ach.streak_5) {
+        ach.streak_5 = true;
+        newlyEarned.push({ id: 'streak_5', label: '五连星轨', color: '#C48A3A' });
+      } else if (stageNum >= 3 && !ach.streak_3) {
+        ach.streak_3 = true;
+        newlyEarned.push({ id: 'streak_3', label: '三连星辉', color: '#D49B44' });
+      }
+    }
+
+    const cleanScore = Math.max(0, Math.floor(Number(finalScore) || 0));
+    const prevBest = Math.max(0, Math.floor(Number(savedProgress.bestScore) || 0));
+    if (cleanScore > prevBest) {
+      savedProgress.bestScore = cleanScore;
+      if (prevBest > 0 || !ach.new_best_score) {
+        ach.new_best_score = true;
+        newlyEarned.push({ id: 'new_best_score', label: '个人新高', color: '#5E8C75' });
+      }
+    }
+
+    saveProgress();
+    return newlyEarned;
+  }
+
+  function buildResultEnrichment(es, { mode, won, stageNum, finalScore, earnedStardust }) {
+    const seed = (es && es.seed) || 1;
+    const constellationTitle = typeof StreakConfig.formatConstellationTitle === 'function'
+      ? StreakConfig.formatConstellationTitle(seed)
+      : '《今夜 · 折纸船》';
+    const rival = typeof StreakConfig.formatRivalQuote === 'function'
+      ? StreakConfig.formatRivalQuote(stageNum || 1, Boolean(won), seed)
+      : { name: '爱打盹的小猫头鹰', quote: won ? '你的星图真温柔呀！' : '歇一歇，明天的星星会更温柔。' };
+    const highlightText = formatHighlightLine(es, st.matchHighlights);
+    const newlyEarned = evaluateAchievements({
+      won: Boolean(won),
+      finalScore,
+      stageNum: stageNum || 1,
+      mode,
+      highlights: st.matchHighlights
+    });
+    const artSnapshot = es
+      ? {
+          stars: (es.stars || []).map((s) => ({
+            id: s.id, x: s.x, y: s.y,
+            golden: Boolean(s.golden), pulsar: Boolean(s.pulsar),
+            void: Boolean(s.void), twin: Boolean(s.twin), burst: Boolean(s.burst)
+          })),
+          edges: (es.edges || []).map((e) => ({ a: e.a, b: e.b, owner: e.owner })),
+          triangles: (es.triangles || []).map((t) => ({ a: t.a, b: t.b, c: t.c, owner: t.owner, points: t.points }))
+        }
+      : { stars: [], edges: [], triangles: [] };
+
+    return {
+      constellationTitle,
+      highlightText,
+      rivalName: mode === 'room' ? '好友星旅人' : rival.name,
+      rivalQuote: mode === 'room' ? (won ? '这一局连得真漂亮，下次再约一盘！' : '差一点点就翻盘啦，再来一局吧！') : rival.quote,
+      achievementStamp: newlyEarned.length ? newlyEarned[0] : null,
+      newlyEarned,
+      artSnapshot,
+      earnedStardust: Math.max(0, Math.floor(Number(earnedStardust) || 0))
+    };
+  }
+
+  function presentResultModal(info, immediate = false) {
+    const showNow = () => {
+      if (st.screen !== 'game') return;
+      st.modal = 'result';
+      st.resultInfo = info;
+      st.resultOpenedAt = Date.now();
+      if (info && info.achievementStamp) {
+        addTimer(() => {
+          if (st.modal === 'result') {
+            audio.stamp();
+            if (Adapter) Adapter.vibrate('light', wxEnv);
+          }
+        }, 180);
+      }
+    };
+    if (immediate) {
+      showNow();
+      return;
+    }
+    const elapsed = st.endPauseAt ? (Date.now() - st.endPauseAt) : 0;
+    const remainMs = Math.max(0, 450 - elapsed);
+    if (remainMs <= 0) {
+      showNow();
+    } else {
+      addTimer(showNow, remainMs);
+    }
+  }
+
   async function onMatchEnded() {
     const es = st.engineState;
     if (!es) return;
+    if (!st.endPauseAt) st.endPauseAt = Date.now();
 
     if (st.mode === 'tutorial') {
       const curStep = st.tutorialStep || 1;
@@ -742,7 +960,6 @@ function createWeChatApp(options = {}) {
 
     const won = es.winner === 1;
     audio.finish(won);
-    audio.stamp();
     savedProgress.totalGamesPlayed = (savedProgress.totalGamesPlayed || 0) + 1;
 
     if (st.mode === 'stage' || st.mode === 'challenge') {
@@ -753,8 +970,15 @@ function createWeChatApp(options = {}) {
         }
       }
       saveProgress();
-      st.modal = 'result';
-      st.resultInfo = {
+      const stageScore = es.scores[1];
+      const rich = buildResultEnrichment(es, {
+        mode: st.mode,
+        won,
+        stageNum: st.selectedStageIdx + 1,
+        finalScore: stageScore,
+        earnedStardust: 0
+      });
+      presentResultModal(Object.assign({
         mode: st.mode,
         badgeText: st.mode === 'challenge' ? '同图挑战结算' : `${es.config.stepLabel} · ${es.config.name}`,
         headline: won ? '顺利点亮这片星图' : '微光已留在掌心',
@@ -763,7 +987,7 @@ function createWeChatApp(options = {}) {
         stageScore: es.scores[1],
         earnedStardust: 0,
         nextBtnText: st.mode === 'challenge' ? '再试一次此图' : (won && st.selectedStageIdx + 1 < Engine.STAGES.length ? '进入下一章' : '再玩一局')
-      };
+      }, rich));
       return;
     }
 
@@ -815,8 +1039,14 @@ function createWeChatApp(options = {}) {
         const nextSeed = data.nextSeed || ((Math.random() * 0xffffffff) >>> 0 || 1);
         st.pendingNextStage = { stageNum: nextStageNum, seed: nextSeed };
         st.activeRun = { runId: st.runId, stageNum: nextStageNum, seed: nextSeed, totalScore: st.totalScore, rerolledInStage: 0, revivedInStage: 0 };
-        st.modal = 'result';
-        st.resultInfo = {
+        const rich = buildResultEnrichment(es, {
+          mode: 'streak',
+          won: true,
+          stageNum: st.stageNum,
+          finalScore: st.totalScore,
+          earnedStardust
+        });
+        presentResultModal(Object.assign({
           mode: 'streak',
           badgeText: `第 ${st.stageNum} 局点亮`,
           headline: '你点亮了这片星域',
@@ -825,13 +1055,19 @@ function createWeChatApp(options = {}) {
           stageScore: verified,
           earnedStardust,
           nextBtnText: `继续第 ${nextStageNum} 局`
-        };
+        }, rich));
       } else {
         st.pendingNextStage = null;
         st.activeRun = null;
         trackEvent('run_end', { runId: st.runId, reachedStage: st.stageNum, totalScore: st.totalScore });
-        st.modal = 'result';
-        st.resultInfo = {
+        const rich = buildResultEnrichment(es, {
+          mode: 'streak',
+          won: false,
+          stageNum: st.stageNum,
+          finalScore: st.totalScore,
+          earnedStardust
+        });
+        presentResultModal(Object.assign({
           mode: 'streak',
           badgeText: `连胜止步第 ${st.stageNum} 局`,
           headline: StreakConfig.formatGentleEnding(es.seed, es.stars.length),
@@ -840,7 +1076,7 @@ function createWeChatApp(options = {}) {
           stageScore: verified,
           earnedStardust,
           nextBtnText: '开启新一轮闯星'
-        };
+        }, rich));
       }
       st.pendingDoubleBase = earnedStardust;
       if (adManager) {
@@ -890,8 +1126,14 @@ function createWeChatApp(options = {}) {
         maxExtra,
         bestScore: data.bestScore ?? verified
       });
-      st.modal = 'result';
-      st.resultInfo = {
+      const rich = buildResultEnrichment(es, {
+        mode: 'daily',
+        won,
+        stageNum: 4,
+        finalScore: data.bestScore ?? verified,
+        earnedStardust
+      });
+      presentResultModal(Object.assign({
         mode: 'daily',
         badgeText: `每日星图 · ${dateKey}`,
         headline: won ? '今日星图点亮成功' : StreakConfig.formatGentleEnding(es.seed, es.stars.length),
@@ -901,7 +1143,7 @@ function createWeChatApp(options = {}) {
         earnedStardust,
         canRetryDaily: remainExtra > 0,
         nextBtnText: remainExtra > 0 ? `再挑战一次（剩 ${remainExtra} 次）` : '返回首页'
-      };
+      }, rich));
     }
   }
 
@@ -970,7 +1212,7 @@ function createWeChatApp(options = {}) {
 
   async function handleRewindTap() {
     const es = st.engineState;
-    if (!adManager || adManager.busy || !es || !es._rewindCheckpoint || (es.rewindsUsed || 0) >= 1) return;
+    if (!adManager || adManager.busy || !es || es.turn !== 1 || !es._rewindCheckpoint || (es.rewindsUsed || 0) >= 1) return;
     const adRes = await adManager.showRewardAd('rewind', { stageNum: st.stageNum, mode: st.mode });
     if (!adRes.success) {
       showToast(adRes.toast || '暂未解锁时光回溯');
@@ -1827,14 +2069,8 @@ function createWeChatApp(options = {}) {
 
     // Header (Concept Art 01 & 02: golden streak badge left, large calligraphic score center, hand-drawn pause + moon right)
     const HAND_FONT = '"Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", cursive, sans-serif';
-    let menuBottom = safeTop + 34;
-    if (wxEnv && typeof wxEnv.getMenuButtonBoundingClientRect === 'function') {
-      try {
-        const mr = wxEnv.getMenuButtonBoundingClientRect();
-        if (mr && typeof mr.bottom === 'number' && mr.bottom > 0) menuBottom = mr.bottom;
-      } catch (_) {}
-    }
-    const yTop = Math.max(menuBottom + 14, safeTop + 56);
+    const layout = computeGameLayout();
+    const yTop = layout.yTop;
     const badgeLabel = st.mode === 'streak'
       ? `连胜 ${st.stageNum}`
       : st.mode === 'tutorial'
@@ -1913,18 +2149,19 @@ function createWeChatApp(options = {}) {
       ctx.stroke();
       ctx.restore();
     }
-    hits.addRect('game_sound', soundX - 24, utilY - 7, 48, 48, () => { audio.enabled = !audio.enabled; });
+    const utilMidX = (soundX + themeX) / 2;
+    hits.addRect('game_sound', utilMidX - 48, utilY - 7, 48, 48, () => { audio.enabled = !audio.enabled; });
 
     if (moonImg) ctx.drawImage(moonImg, themeX - 11, utilY + 4, 22, 24);
     else wxUi.drawThemeIcon(ctx, themeX, utilY + 17, 22, isNight);
-    hits.addRect('game_theme', themeX - 24, utilY - 7, 48, 48, () => {
+    hits.addRect('game_theme', utilMidX, utilY - 7, 48, 48, () => {
       savedProgress.theme = isNight ? 'dawn' : 'night';
       saveProgress();
       audio.select();
     });
 
     // Clean cream ribbon score strip (strictly matching game-board-ref.jpg)
-    const stripY = utilY + 42;
+    const stripY = layout.stripY;
     wxUi.drawCard(ctx, 18, stripY, viewW - 36, 36, {
       isNight,
       radius: 6,
@@ -1962,10 +2199,7 @@ function createWeChatApp(options = {}) {
     ctx.restore();
 
     // Borderless airy watercolor board area (strictly matching screen-ref-2.jpg)
-    const boardTop = stripY + 42;
-    const footerH = 112;
-    const boardH = Math.max(250, viewH - boardTop - footerH - 16);
-    boardRect = { x: 14, y: boardTop, w: viewW - 28, h: boardH };
+    boardRect = layout.boardRect;
 
     // Apply collection theme wallpaper & watercolor wash inside board
     const selThemeId = st.collection && st.collection.selectedTheme;
@@ -2005,12 +2239,12 @@ function createWeChatApp(options = {}) {
       const anim = st.triAnim[`${t.a}-${t.b}-${t.c}`] || { owner: t.owner, createdAt: 0 };
       const seed = (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53;
       if (anim.flippedAt && now - anim.flippedAt < 500) {
-        const dt = now - anim.flippedAt;
-        const flipP = dt < 200 ? 0.4 : (dt - 200) / 300;
+        const dt = Math.max(0, now - anim.flippedAt);
+        const flipP = dt < 200 ? 0.4 : Math.max(0.12, Math.min(1, (dt - 200) / 300));
         const col = Renderer.getSeatColor(t.owner, isNight).rgb;
         Renderer.drawWatercolorTriangle(ctx, A, B, C, col, flipP, isNight, seed, washImg);
       } else {
-        const p = anim.createdAt === 0 ? 1 : Math.max(0, Math.min(1, (now - anim.createdAt) / 300));
+        const p = anim.createdAt === 0 ? 1 : Math.max(0.12, Math.min(1, (now - anim.createdAt) / 300));
         Renderer.drawWatercolorTriangle(ctx, A, B, C, Renderer.getSeatColor(t.owner, isNight).rgb, p, isNight, seed, washImg);
       }
       if (t.points === 2) {
@@ -2102,14 +2336,30 @@ function createWeChatApp(options = {}) {
       ctx.stroke();
     }
 
-    // 6. Stars
+    // 6. Stars (softly fade isolated unconnected stars during 450ms post-match pause)
     const starScale = (es.stars || []).length >= 18 ? 0.88 : 1.0;
+    let connectedSet = null;
+    let isolatedAlpha = 1;
+    if (es.phase === 'ended' && st.endPauseAt > 0) {
+      connectedSet = new Set();
+      for (const e of es.edges || []) {
+        connectedSet.add(e.a);
+        connectedSet.add(e.b);
+      }
+      const fadeP = Math.max(0, Math.min(1, (now - st.endPauseAt) / 450));
+      isolatedAlpha = 1 - 0.84 * fadeP;
+    }
     for (const s of es.stars || []) {
       const sel = st.selectedStar === s.id;
       const m = getStarMood(s.id, now);
       let mood = sel ? 'awake' : (m ? m.mood : 'idle');
       if (humanCanAct && st.selectedStar !== null && !sel && !Engine.isValidEdge(es, st.selectedStar, s.id)) {
         mood = 'dim';
+      }
+      const isIsolatedFade = Boolean(connectedSet && !connectedSet.has(s.id));
+      if (isIsolatedFade) {
+        ctx.save();
+        ctx.globalAlpha = isolatedAlpha;
       }
       if (s.golden || s.pulsar || s.void || s.twin || s.burst) {
         ctx.fillStyle = s.golden ? pal.goldAccent : s.pulsar ? '#658FAE' : s.void ? '#7B6791' : s.twin ? '#9B8EA9' : '#D97D64';
@@ -2130,6 +2380,9 @@ function createWeChatApp(options = {}) {
           phase: s.phase || 0,
           color: sel ? { r: 248, g: 222, b: 132 } : starColors[s.id % 4]
         });
+      }
+      if (isIsolatedFade) {
+        ctx.restore();
       }
     }
 
@@ -2299,9 +2552,11 @@ function createWeChatApp(options = {}) {
         : (es.phase === 'draw' ? `剩余 ${es.stepsLeft} 步` : '摇出步数');
     ctx.fillText(orbLabel, viewW / 2, orbCy + 42);
     ctx.restore();
-    hits.addCircle('game_orb', viewW / 2, orbCy, 38, () => {
+    const onOrbTap = () => {
       if (orbCanTap) applyPlayerAction({ type: 'roll', seat: mySeat });
-    });
+    };
+    hits.addRect('game_orb_label', viewW / 2 - 42, orbCy + 28, 84, 24, onOrbTap);
+    hits.addCircle('game_orb', viewW / 2, orbCy, 38, onOrbTap);
 
     if (st.dieAnim) {
       wxUi.drawRollingDieOverlay(ctx, boardRect.x + boardRect.w / 2, boardRect.y + boardRect.h * 0.48, st.dieAnim, now, isNight);
@@ -2406,8 +2661,14 @@ function createWeChatApp(options = {}) {
         st.activeRun = null;
         st.pendingNextStage = null;
         trackEvent('run_end', { runId: st.runId, reachedStage: st.stageNum, totalScore: st.totalScore });
-        st.modal = 'result';
-        st.resultInfo = {
+        const rich = buildResultEnrichment(es, {
+          mode: 'streak',
+          won: false,
+          stageNum: st.stageNum,
+          finalScore: st.totalScore,
+          earnedStardust: data.earnedStardust || 0
+        });
+        presentResultModal(Object.assign({
           mode: 'streak',
           badgeText: `连胜止步第 ${st.stageNum} 局`,
           headline: StreakConfig.formatGentleEnding(es ? es.seed : 1, es ? es.stars.length : 8),
@@ -2416,68 +2677,243 @@ function createWeChatApp(options = {}) {
           stageScore: verified,
           earnedStardust: data.earnedStardust || 0,
           nextBtnText: '开启新一轮闯星'
-        };
+        }, rich), true);
       }, 11);
       return;
     }
 
     if (st.modal === 'result') {
       const info = st.resultInfo || {};
-      const cardH = 396;
-      const cy = (viewH - cardH) / 2;
+      const hasDoubleBtn = st.pendingDoubleBase >= 1;
+      const cardH = Math.min(viewH - 44, hasDoubleBtn ? 536 : 488);
+      const openedDt = st.resultOpenedAt ? Math.max(0, now - st.resultOpenedAt) : 500;
+      const slideT = Math.min(1, openedDt / 280);
+      const slideEase = 1 - Math.pow(1 - slideT, 3);
+      const slideOffsetY = (1 - slideEase) * 26;
+      const cy = Math.max(22, (viewH - cardH) / 2) + slideOffsetY;
+      const HAND_FONT = '"Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", cursive, sans-serif';
+
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.15, slideEase);
       // Concept Art 03: Stacked postcard + starry washi tape + terracotta postmark
       wxUi.drawCard(ctx, cx, cy, cardW, cardH, { isNight, radius: 14, stacked: true, stackAngle: -0.012 });
       wxUi.drawWashiTape(ctx, viewW / 2, cy - 2, 108, 22, -0.05);
 
-      ctx.save();
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
-      ctx.font = '24px serif';
-      ctx.fillText(info.badgeText || '观星明信片', viewW / 2, cy + 48);
+      ctx.font = `500 21px ${HAND_FONT}`;
+      ctx.fillText(info.badgeText || '观星明信片', viewW / 2, cy + 36);
 
-      // Circular terracotta postmark with wavy cancellation lines
-      wxUi.drawPostmark(ctx, cx + cardW - 56, cy + 72, 28, Number(info.stampScore || 0).toLocaleString(), {
+      // Circular terracotta postmark (score)
+      wxUi.drawPostmark(ctx, cx + 46, cy + 54, 24, Number(info.stampScore || 0).toLocaleString(), {
         isNight,
-        angle: -0.06
+        angle: -0.08
       });
 
-      // Concept Art 03: Original hand-painted constellation sketch in center of postcard
-      const postSketchImg = assets.get('postcardSketch');
-      if (postSketchImg && !isNight) {
-        const sw = 128;
-        const sh = Math.round(sw * (236 / 280));
-        ctx.drawImage(postSketchImg, viewW / 2 - sw / 2, cy + 68, sw, sh);
-      } else {
-        const skCx = viewW / 2 - 14;
-        const skCy = cy + 122;
-        Renderer.drawChubbyStar(ctx, skCx, skCy - 24, 11, { mood: 'happy', isNight, t: now, phase: 0.2, color: { r: 224, g: 132, b: 100 } });
-        Renderer.drawChubbyStar(ctx, skCx - 30, skCy + 14, 10, { mood: 'happy', isNight, t: now, phase: 1.1, color: { r: 148, g: 186, b: 142 } });
-        Renderer.drawChubbyStar(ctx, skCx + 34, skCy + 6, 10, { mood: 'happy', isNight, t: now, phase: 2.0, color: { r: 152, g: 188, b: 222 } });
+      // Top-right colored commemorative achievement stamp when newly earned
+      if (info.achievementStamp) {
+        const stampDt = Math.max(0, openedDt - 150);
+        const stP = Math.min(1, stampDt / 220);
+        const stScale = stP < 1 ? (1.45 - 0.45 * (1 - Math.pow(1 - stP, 3))) : 1;
+        const stCol = info.achievementStamp.color || '#D97D64';
+        const sx = cx + cardW - 50;
+        const sy = cy + 48;
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(0.14);
+        ctx.scale(stScale, stScale);
+        ctx.globalAlpha = Math.min(1, stP * 1.4);
+        wxUi.roundRectPath(ctx, -38, -16, 76, 32, 6);
+        ctx.fillStyle = isNight ? 'rgba(34, 42, 54, 0.92)' : 'rgba(255, 251, 244, 0.95)';
+        ctx.fill();
+        ctx.strokeStyle = stCol;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        wxUi.roundRectPath(ctx, -34, -12, 68, 24, 4);
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([2.5, 2]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = stCol;
+        ctx.font = 'bold 11px "PingFang SC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`✦ ${info.achievementStamp.label}`, 0, 0.5);
+        ctx.restore();
       }
 
-      ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
-      ctx.font = '16px serif';
-      ctx.fillText(info.headline || '微光已留在掌心', viewW / 2, cy + 174);
+      // Central real miniature watercolor artwork drawn by player (es.stars / es.edges / es.triangles)
+      const artW = cardW - 44;
+      const artH = 122;
+      const artX = cx + 22;
+      const artY = cy + 62;
+      const art = info.artSnapshot || (st.engineState ? {
+        stars: st.engineState.stars || [],
+        edges: st.engineState.edges || [],
+        triangles: st.engineState.triangles || []
+      } : { stars: [], edges: [], triangles: [] });
 
-      // Pill summary bar
-      const summaryText = info.sub || `本局 +${info.stageScore || 0} 分 · 星尘 +${info.earnedStardust || 0}`;
-      wxUi.drawPill(ctx, cx + 18, cy + 188, cardW - 36, 28, summaryText, {
+      wxUi.drawCard(ctx, artX, artY, artW, artH, {
         isNight,
-        fill: isNight ? 'rgba(234,197,116,0.12)' : 'rgba(240,224,196,0.52)',
-        textColor: isNight ? '#EAC574' : '#6A5846',
-        font: '11.5px sans-serif'
+        radius: 12,
+        shadow: false,
+        fill: isNight ? 'rgba(22, 30, 42, 0.88)' : 'rgba(252, 249, 242, 0.96)',
+        stroke: isNight ? 'rgba(244,232,193,0.20)' : 'rgba(150,130,108,0.28)'
       });
+
+      if (art.stars && art.stars.length > 0) {
+        const vpMini = Engine.computeViewportTransform(artW - 16, artH - 14);
+        const washImg = assets.get('watercolorWash');
+        const connected = new Set();
+        for (const e of art.edges || []) {
+          connected.add(e.a);
+          connected.add(e.b);
+        }
+        ctx.save();
+        wxUi.roundRectPath(ctx, artX + 2, artY + 2, artW - 4, artH - 4, 10);
+        ctx.clip();
+        ctx.translate(artX + 8 + vpMini.offsetX, artY + 7 + vpMini.offsetY);
+        ctx.scale(vpMini.scale, vpMini.scale);
+
+        for (const t of art.triangles || []) {
+          const A = art.stars[t.a], B = art.stars[t.b], C = art.stars[t.c];
+          if (!A || !B || !C) continue;
+          const seed = (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53;
+          Renderer.drawWatercolorTriangle(ctx, A, B, C, Renderer.getSeatColor(t.owner || 1, isNight).rgb, 1, isNight, seed, washImg);
+        }
+        for (const e of art.edges || []) {
+          const A = art.stars[e.a], B = art.stars[e.b];
+          if (!A || !B) continue;
+          const col = Renderer.getSeatColor(e.owner || 1, isNight).rgb;
+          Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, 0.9)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.8);
+        }
+        for (const s of art.stars) {
+          const isConn = connected.size === 0 || connected.has(s.id);
+          ctx.save();
+          if (!isConn) ctx.globalAlpha = 0.22;
+          ctx.fillStyle = s.golden ? '#E2B45A' : (isNight ? '#F4E8C1' : '#5B4C3E');
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, isConn ? 5.2 : 3.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      // Poetic constellation title
+      ctx.fillStyle = isNight ? '#EAC574' : '#6A5238';
+      ctx.font = `600 15px ${HAND_FONT}`;
+      ctx.fillText(info.constellationTitle || '《今夜 · 折纸船》', viewW / 2, artY + artH + 16);
+
+      // Highlight one-liner pill
+      const hlY = artY + artH + 30;
+      wxUi.drawPill(ctx, cx + 22, hlY, cardW - 44, 24, `✦ ${info.highlightText || '高光：静静绘完今夜的星轨'}`, {
+        isNight,
+        fill: isNight ? 'rgba(234,197,116,0.14)' : 'rgba(240,224,196,0.56)',
+        stroke: isNight ? 'rgba(234,197,116,0.28)' : 'rgba(199,163,90,0.34)',
+        textColor: isNight ? '#EAC574' : '#6A5846',
+        font: '500 11.5px "PingFang SC", sans-serif'
+      });
+
+      // Storybook rival gentle quote (auto-wrapped to max 2 lines)
+      const quoteTopY = hlY + 34;
+      const rivalLine = `${info.rivalName || '爱打盹的小猫头鹰'}：「${info.rivalQuote || info.headline || '微光已留在掌心'}」`;
+      ctx.fillStyle = isNight ? '#D8D2C5' : '#5B4E42';
+      ctx.font = `12px ${HAND_FONT}`;
+      const maxCharsPerLine = Math.max(16, Math.floor((cardW - 52) / 12.2));
+      const quoteLines = [];
+      for (let idx = 0; idx < rivalLine.length && quoteLines.length < 2; idx += maxCharsPerLine) {
+        let seg = rivalLine.slice(idx, idx + maxCharsPerLine);
+        if (quoteLines.length === 1 && idx + maxCharsPerLine < rivalLine.length) {
+          seg = seg.slice(0, -1) + '…';
+        }
+        quoteLines.push(seg);
+      }
+      for (let li = 0; li < quoteLines.length; li++) {
+        ctx.fillText(quoteLines[li], viewW / 2, quoteTopY + li * 16);
+      }
+
+      // "我的星空" active theme miniature progress bar + flying stardust animation
+      const progY = quoteTopY + 34;
+      const activeThemeId = (st.collection && st.collection.selectedTheme && st.collection.selectedTheme !== 'default')
+        ? st.collection.selectedTheme
+        : (st.colThemeId || CollectionCatalog.COLLECTION_THEMES[0].id);
+      const activeTheme = CollectionCatalog.getThemeById(activeThemeId);
+      const litList = (st.collection && st.collection.litByTheme && st.collection.litByTheme[activeTheme.id]) || [];
+      const litCount = Math.min(24, Array.isArray(litList) ? litList.length : 0);
+      const earnedDust = Math.max(0, Number(info.earnedStardust) || 0);
+      const dustFlyP = Math.min(1, openedDt / 650);
+      const progBoxX = cx + 22;
+      const progBoxW = cardW - 44;
+
+      wxUi.drawCard(ctx, progBoxX, progY, progBoxW, 38, {
+        isNight,
+        radius: 10,
+        shadow: false,
+        fill: isNight ? 'rgba(30, 40, 54, 0.85)' : 'rgba(247, 242, 232, 0.92)',
+        stroke: isNight ? 'rgba(244,232,193,0.16)' : 'rgba(150,130,108,0.22)'
+      });
+      ctx.save();
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
+      ctx.font = '500 11px "PingFang SC", sans-serif';
+      ctx.fillText(`我的星空 · ${activeTheme.title}`, progBoxX + 10, progY + 12);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = isNight ? '#EAC574' : '#8A6B38';
+      ctx.fillText(`${litCount}/24  ✦ 星尘 ${(st.collection && st.collection.stardust) || 0}`, progBoxX + progBoxW - 10, progY + 12);
+
+      const barX = progBoxX + 10;
+      const barYPos = progY + 24;
+      const barW = progBoxW - 20;
+      const barH = 7;
+      wxUi.roundRectPath(ctx, barX, barYPos, barW, barH, 3.5);
+      ctx.fillStyle = isNight ? 'rgba(244,232,193,0.14)' : 'rgba(130,114,96,0.16)';
+      ctx.fill();
+      const fillFrac = Math.max(0.03, litCount / 24);
+      wxUi.roundRectPath(ctx, barX, barYPos, Math.max(7, barW * fillFrac), barH, 3.5);
+      ctx.fillStyle = activeTheme.accentHex || '#D9A75A';
+      ctx.fill();
+
+      // Flying stardust motes & floating "+N 星尘" pop-up into progress bar
+      if (earnedDust > 0 && openedDt < 1400) {
+        const targetX = barX + barW * fillFrac;
+        const targetY = barYPos + barH / 2;
+        if (dustFlyP < 1) {
+          for (let di = 0; di < Math.min(5, earnedDust + 1); di++) {
+            const p = Math.max(0, Math.min(1, dustFlyP * 1.25 - di * 0.08));
+            const easeP = 1 - Math.pow(1 - p, 3);
+            const sx0 = viewW / 2 + (di - 2) * 22;
+            const sy0 = artY + artH - 12;
+            const px = sx0 + (targetX - sx0) * easeP;
+            const py = sy0 + (targetY - sy0) * easeP - Math.sin(easeP * Math.PI) * 18;
+            ctx.fillStyle = '#F3C969';
+            ctx.beginPath();
+            ctx.arc(px, py, 3.2 * (1 - 0.35 * easeP), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        const popT = Math.min(1, Math.max(0, (openedDt - 220) / 900));
+        if (openedDt >= 220) {
+          ctx.globalAlpha = Math.max(0, 1 - popT * 0.85);
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#D98B3A';
+          ctx.font = 'bold 12px "PingFang SC", sans-serif';
+          ctx.fillText(`+${earnedDust} 星尘`, Math.min(progBoxX + progBoxW - 36, Math.max(progBoxX + 36, targetX)), barYPos - 6 - popT * 14);
+        }
+      }
       ctx.restore();
 
-      let btnY = cy + 232;
-      if (st.pendingDoubleBase >= 1) {
-        wxUi.drawWatercolorPill(ctx, cx + 24, btnY, cardW - 48, 40, '✦ 双倍点亮星空（星尘 ×2）', {
+      let btnY = progY + 48;
+      if (hasDoubleBtn) {
+        wxUi.drawWatercolorPill(ctx, cx + 24, btnY, cardW - 48, 38, '✦ 双倍点亮星空（星尘 ×2）', {
           isNight,
           variant: 'outline',
           stroke: '#D8A852',
-          font: '13px sans-serif'
+          font: '12.5px sans-serif'
         });
-        hits.addRect('res_double', cx + 24, btnY, cardW - 48, 40, async () => {
+        hits.addRect('res_double', cx + 24, btnY, cardW - 48, 38, async () => {
           if (!adManager || adManager.busy || !(st.pendingDoubleBase >= 1)) return;
           const adRes = await adManager.showRewardAd('double_star', { base: st.pendingDoubleBase });
           if (!adRes.success) return;
@@ -2492,15 +2928,15 @@ function createWeChatApp(options = {}) {
           st.pendingDoubleBase = 0;
           showToast('双倍星尘已收入我的星空！');
         }, 11);
-        btnY += 48;
+        btnY += 46;
       }
 
-      wxUi.drawWatercolorPill(ctx, cx + 24, btnY, cardW - 48, 46, info.nextBtnText || '再来一局', {
+      wxUi.drawWatercolorPill(ctx, cx + 24, btnY, cardW - 48, 44, info.nextBtnText || '再来一局', {
         isNight,
         variant: 'gold',
         font: '600 15px serif'
       });
-      hits.addRect('res_next', cx + 24, btnY, cardW - 48, 46, () => {
+      hits.addRect('res_next', cx + 24, btnY, cardW - 48, 44, () => {
         audio.select();
         st.modal = null;
         if (st.mode === 'streak') {
@@ -2535,20 +2971,21 @@ function createWeChatApp(options = {}) {
           startStageOrChallenge('stage');
         }
       }, 11);
-      btnY += 56;
+      btnY += 52;
 
-      wxUi.drawPill(ctx, cx + 22, btnY, (cardW - 52) / 2, 40, '递一张星图战书', { isNight, font: '12.5px sans-serif' });
-      hits.addRect('res_share', cx + 22, btnY, (cardW - 52) / 2, 40, () => {
+      wxUi.drawPill(ctx, cx + 22, btnY, (cardW - 52) / 2, 38, '递一张星图战书', { isNight, font: '12.5px sans-serif' });
+      hits.addRect('res_share', cx + 22, btnY, (cardW - 52) / 2, 38, () => {
         trackEvent('share_click', { mode: st.mode });
         wxShare.shareChallenge();
       }, 11);
 
-      wxUi.drawPill(ctx, cx + 30 + (cardW - 52) / 2, btnY, (cardW - 52) / 2, 40, '返回首页', { isNight, font: '12.5px sans-serif' });
-      hits.addRect('res_home', cx + 30 + (cardW - 52) / 2, btnY, (cardW - 52) / 2, 40, () => {
+      wxUi.drawPill(ctx, cx + 30 + (cardW - 52) / 2, btnY, (cardW - 52) / 2, 38, '返回首页', { isNight, font: '12.5px sans-serif' });
+      hits.addRect('res_home', cx + 30 + (cardW - 52) / 2, btnY, (cardW - 52) / 2, 38, () => {
         st.modal = null;
         st.screen = 'home';
         refreshProfile();
       }, 11);
+      ctx.restore();
       return;
     }
 
@@ -3235,6 +3672,7 @@ function createWeChatApp(options = {}) {
   }
 
   function toBoardLogical(px, py) {
+    boardRect = computeGameLayout().boardRect;
     const vp = Engine.computeViewportTransform(boardRect.w, boardRect.h);
     return Engine.screenToLogical(px - boardRect.x, py - boardRect.y, vp);
   }
@@ -3256,6 +3694,7 @@ function createWeChatApp(options = {}) {
   }
 
   function handleTouchStart(x, y) {
+    if (typeof audio.startAmbient === 'function') audio.startAmbient();
     // 1. Always check active top UI/modal hits first
     const hit = hits.hitTest(x, y);
     if (hit) {
@@ -3267,6 +3706,7 @@ function createWeChatApp(options = {}) {
     const es = st.engineState;
     const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
     if (es.turn !== mySeat) return;
+    boardRect = computeGameLayout().boardRect;
     if (x < boardRect.x || x > boardRect.x + boardRect.w || y < boardRect.y || y > boardRect.y + boardRect.h) {
       return;
     }
@@ -3305,15 +3745,16 @@ function createWeChatApp(options = {}) {
         if (Engine.isValidEdge(es, st.selectedStar, sHit)) {
           const fromId = st.selectedStar;
           st.pointer.dragging = false;
-          applyPlayerAction({ type: 'edge', seat: 1, a: fromId, b: sHit });
+          applyPlayerAction({ type: 'edge', seat: mySeat, a: fromId, b: sHit });
           return;
         }
         // Smoothly switch selection to star B if B itself has any valid edge (prevents deadlocking on star A)
-        const targetHasValid = es.stars.some((_, j) => j !== sHit && Engine.isValidEdge(es, sHit, j));
+        const targetHasValid = es.stars.some((s) => s.id !== sHit && Engine.isValidEdge(es, sHit, s.id));
         if (targetHasValid) {
           st.selectedStar = sHit;
           st.pointer.dragging = true;
           audio.select();
+          if (Adapter) Adapter.vibrate('light', wxEnv);
           return;
         }
         const target = es.stars[sHit];
@@ -3398,6 +3839,7 @@ function createWeChatApp(options = {}) {
 
     if (Adapter) {
       unbindHide = Adapter.onHide(() => {
+        if (typeof audio.onHide === 'function') audio.onHide();
         if (st.screen === 'game' && st.mode === 'streak' && st.runId && st.engineState && st.engineState.phase !== 'ended') {
           transport.saveStreakSnapshot({
             userId: st.userId,
@@ -3409,6 +3851,7 @@ function createWeChatApp(options = {}) {
       }, wxEnv);
 
       unbindShow = Adapter.onShow((opts) => {
+        if (typeof audio.onShow === 'function') audio.onShow();
         const chal = parseLaunchQuery(opts);
         if (chal && chal.roomCode) {
           trackEvent('share_enter', { roomCode: chal.roomCode, inviter: chal.fromName });
@@ -3490,6 +3933,7 @@ function createWeChatApp(options = {}) {
   function tapBoardStar(starIdx) {
     const es = st.engineState;
     if (!es || !es.stars || !es.stars[starIdx]) return false;
+    boardRect = computeGameLayout().boardRect;
     const star = es.stars[starIdx];
     const vp = Engine.computeViewportTransform(boardRect.w, boardRect.h);
     const pt = Engine.logicalToScreen(star.x, star.y, vp);
@@ -3505,6 +3949,7 @@ function createWeChatApp(options = {}) {
   function destroy() {
     st.destroyed = true;
     clearAllTimers();
+    if (typeof audio.destroy === 'function') audio.destroy();
     if (unbindHide) unbindHide();
     if (unbindShow) unbindShow();
   }
