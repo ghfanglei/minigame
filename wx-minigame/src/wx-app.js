@@ -1073,16 +1073,208 @@ function createWeChatApp(options = {}) {
     const assetKey = THEME_ASSET_KEYS[theme.id];
     const artImg = assetKey ? assets.get(assetKey) : null;
     const washRgb = theme.washRgb || '217, 167, 90';
+    const { x, y, w, h } = box;
 
     ctx.save();
-    wxUi.roundRectPath(ctx, box.x, box.y, box.w, box.h, radius);
+    wxUi.roundRectPath(ctx, x, y, w, h, radius);
     ctx.clip();
 
     if (artImg) {
       ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.55 : 0.88);
-      ctx.drawImage(artImg, box.x, box.y, box.w, box.h);
+      ctx.drawImage(artImg, x, y, w, h);
+    } else if (theme.id === 'spring_kite') {
+      // 清新水彩风：暖鹅黄到天青渐变 + 青绿远山 + 手工纸鸢与飘带
+      ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.65 : 0.92);
+      const sky = ctx.createLinearGradient(x, y, x, y + h);
+      if (isNight) {
+        sky.addColorStop(0, '#1B2D38');
+        sky.addColorStop(0.55, '#273D3C');
+        sky.addColorStop(1, '#3B4A38');
+      } else {
+        sky.addColorStop(0, '#CFE4EB');
+        sky.addColorStop(0.45, '#EBF3E4');
+        sky.addColorStop(0.8, '#FBF3D5');
+        sky.addColorStop(1, '#DCE8C8');
+      }
+      ctx.fillStyle = sky;
+      ctx.fillRect(x, y, w, h);
+
+      // Soft sunlit watercolor clouds
+      ctx.fillStyle = isNight ? 'rgba(220,235,230,0.08)' : 'rgba(255,252,244,0.65)';
+      ctx.beginPath();
+      ctx.arc(x + w * 0.22, y + h * 0.24, w * 0.16, 0, Math.PI * 2);
+      ctx.arc(x + w * 0.34, y + h * 0.22, w * 0.13, 0, Math.PI * 2);
+      ctx.arc(x + w * 0.72, y + h * 0.30, w * 0.14, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Rolling spring hills
+      ctx.fillStyle = isNight ? 'rgba(65,104,78,0.45)' : 'rgba(154,191,134,0.52)';
+      ctx.beginPath();
+      ctx.moveTo(x, y + h);
+      ctx.quadraticCurveTo(x + w * 0.32, y + h * 0.74, x + w * 0.68, y + h * 0.86);
+      ctx.quadraticCurveTo(x + w * 0.88, y + h * 0.92, x + w, y + h * 0.82);
+      ctx.lineTo(x + w, y + h);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = isNight ? 'rgba(88,128,92,0.5)' : 'rgba(182,208,144,0.65)';
+      ctx.beginPath();
+      ctx.moveTo(x, y + h);
+      ctx.quadraticCurveTo(x + w * 0.55, y + h * 0.88, x + w, y + h * 0.78);
+      ctx.lineTo(x + w, y + h);
+      ctx.closePath();
+      ctx.fill();
+
+      // Delicate paper kite + ribbon tail
+      const kx = x + w * 0.78;
+      const ky = y + h * 0.64;
+      const ks = Math.min(w, h) * 0.065;
+      ctx.strokeStyle = isNight ? 'rgba(244,232,193,0.45)' : 'rgba(166,124,78,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(kx, ky + ks);
+      ctx.bezierCurveTo(kx - ks * 1.4, ky + ks * 2.4, kx - ks * 0.4, ky + ks * 3.6, kx - ks * 2.2, ky + ks * 4.6);
+      ctx.stroke();
+
+      ctx.fillStyle = '#E58A6C';
+      ctx.beginPath();
+      ctx.moveTo(kx, ky - ks);
+      ctx.lineTo(kx + ks * 0.75, ky);
+      ctx.lineTo(kx, ky + ks * 1.1);
+      ctx.lineTo(kx - ks * 0.75, ky);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#FFF7E8';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(kx, ky - ks);
+      ctx.lineTo(kx, ky + ks * 1.1);
+      ctx.moveTo(kx - ks * 0.75, ky);
+      ctx.lineTo(kx + ks * 0.75, ky);
+      ctx.stroke();
+    } else if (theme.id === 'summer_firefly') {
+      // 吉卜力静谧夜色水粉风：深林青墨渐变 + 静谧湖面 + 芦苇剪影 + 金色萤火虫
+      ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.72 : 0.90);
+      const sky = ctx.createLinearGradient(x, y, x, y + h);
+      sky.addColorStop(0, '#132428');
+      sky.addColorStop(0.55, '#1F3B3A');
+      sky.addColorStop(0.82, '#2F5246');
+      sky.addColorStop(1, '#1A302E');
+      ctx.fillStyle = sky;
+      ctx.fillRect(x, y, w, h);
+
+      // Misty lake reflection band
+      const lake = ctx.createLinearGradient(x, y + h * 0.78, x, y + h);
+      lake.addColorStop(0, 'rgba(155,202,180,0.22)');
+      lake.addColorStop(1, 'rgba(18,36,38,0.55)');
+      ctx.fillStyle = lake;
+      ctx.fillRect(x, y + h * 0.78, w, h * 0.22);
+
+      // Reeds along bottom edges
+      ctx.strokeStyle = 'rgba(12,26,24,0.72)';
+      ctx.lineWidth = 1.6;
+      const reedXs = [0.08, 0.12, 0.16, 0.82, 0.87, 0.92];
+      reedXs.forEach((rx, idx) => {
+        const bx = x + w * rx;
+        const bh = h * (0.14 + (idx % 3) * 0.045);
+        ctx.beginPath();
+        ctx.moveTo(bx, y + h);
+        ctx.quadraticCurveTo(bx + (idx % 2 ? 6 : -6), y + h - bh * 0.6, bx + (idx % 2 ? 10 : -8), y + h - bh);
+        ctx.stroke();
+      });
+
+      // Warm golden firefly glows
+      const fireflies = [
+        [0.18, 0.72, 9], [0.28, 0.82, 7], [0.46, 0.76, 8],
+        [0.68, 0.70, 10], [0.80, 0.80, 8], [0.74, 0.60, 6]
+      ];
+      fireflies.forEach(([fx, fy, fr]) => {
+        const cxF = x + w * fx;
+        const cyF = y + h * fy;
+        const g = ctx.createRadialGradient(cxF, cyF, 0.5, cxF, cyF, fr);
+        g.addColorStop(0, 'rgba(255,244,178,0.95)');
+        g.addColorStop(0.4, 'rgba(232,210,118,0.45)');
+        g.addColorStop(1, 'rgba(232,210,118,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(cxF, cyF, fr, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else if (theme.id === 'cloud_cat') {
+      // 梦幻粉紫绘本剪纸风：丁香紫樱粉暮空 + 弯月 + 棉花糖云海 + 云端蜷缩小猫
+      ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.68 : 0.92);
+      const sky = ctx.createLinearGradient(x, y, x, y + h);
+      if (isNight) {
+        sky.addColorStop(0, '#231E38');
+        sky.addColorStop(0.55, '#3B2F52');
+        sky.addColorStop(1, '#584468');
+      } else {
+        sky.addColorStop(0, '#D7CEE8');
+        sky.addColorStop(0.5, '#EADCEB');
+        sky.addColorStop(0.85, '#F8E7EB');
+        sky.addColorStop(1, '#F3E6F2');
+      }
+      ctx.fillStyle = sky;
+      ctx.fillRect(x, y, w, h);
+
+      // Crescent moon (top-left)
+      const mx = x + w * 0.18;
+      const my = y + h * 0.20;
+      const mr = Math.min(w, h) * 0.055;
+      ctx.fillStyle = isNight ? '#F8E6B8' : '#FFF8DC';
+      ctx.beginPath();
+      ctx.arc(mx, my, mr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isNight ? '#28223E' : '#DFD5EC';
+      ctx.beginPath();
+      ctx.arc(mx + mr * 0.42, my - mr * 0.18, mr * 0.85, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Fluffy layered marshmallow clouds at bottom
+      ctx.fillStyle = isNight ? 'rgba(230,218,242,0.22)' : 'rgba(255,250,254,0.88)';
+      const clouds = [
+        [0.10, 0.92, 0.18], [0.28, 0.90, 0.20], [0.50, 0.93, 0.22],
+        [0.72, 0.88, 0.21], [0.90, 0.91, 0.18]
+      ];
+      ctx.beginPath();
+      clouds.forEach(([cxC, cyC, cr]) => {
+        ctx.moveTo(x + w * cxC + w * cr, y + h * cyC);
+        ctx.arc(x + w * cxC, y + h * cyC, w * cr, 0, Math.PI * 2);
+      });
+      ctx.fill();
+
+      // Cozy curled-up cat silhouette on lower-right cloud
+      const catX = x + w * 0.74;
+      const catY = y + h * 0.77;
+      const catR = Math.min(w, h) * 0.055;
+      ctx.fillStyle = isNight ? '#1C182B' : '#6A5B7B';
+      // Body
+      ctx.beginPath();
+      ctx.ellipse(catX, catY, catR * 1.35, catR * 0.85, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Head
+      ctx.beginPath();
+      ctx.arc(catX - catR * 0.95, catY - catR * 0.35, catR * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      // Ears
+      ctx.beginPath();
+      ctx.moveTo(catX - catR * 1.42, catY - catR * 0.65);
+      ctx.lineTo(catX - catR * 1.25, catY - catR * 1.22);
+      ctx.lineTo(catX - catR * 0.92, catY - catR * 0.82);
+      ctx.moveTo(catX - catR * 0.92, catY - catR * 0.82);
+      ctx.lineTo(catX - catR * 0.62, catY - catR * 1.22);
+      ctx.lineTo(catX - catR * 0.45, catY - catR * 0.62);
+      ctx.fill();
+      // Curled tail
+      ctx.strokeStyle = isNight ? '#1C182B' : '#6A5B7B';
+      ctx.lineWidth = Math.max(2.2, catR * 0.28);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(catX + catR * 1.1, catY + catR * 0.25);
+      ctx.quadraticCurveTo(catX + catR * 1.9, catY - catR * 0.1, catX + catR * 1.45, catY - catR * 0.65);
+      ctx.stroke();
     } else {
-      const grad = ctx.createLinearGradient(box.x, box.y, box.x, box.y + box.h);
+      const grad = ctx.createLinearGradient(x, y, x, y + h);
       const a = opts.washAlpha ?? 0.42;
       if (isNight) {
         grad.addColorStop(0, `rgba(${washRgb}, ${Math.min(0.65, a + 0.14)})`);
@@ -1094,13 +1286,13 @@ function createWeChatApp(options = {}) {
         grad.addColorStop(1, `rgba(${washRgb}, ${Math.min(0.45, a)})`);
       }
       ctx.fillStyle = grad;
-      ctx.fillRect(box.x, box.y, box.w, box.h);
+      ctx.fillRect(x, y, w, h);
     }
     ctx.restore();
 
     if (opts.border) {
       ctx.save();
-      wxUi.roundRectPath(ctx, box.x, box.y, box.w, box.h, radius);
+      wxUi.roundRectPath(ctx, x, y, w, h, radius);
       ctx.strokeStyle = `rgba(${washRgb}, ${isNight ? 0.35 : 0.45})`;
       ctx.lineWidth = 1.25;
       ctx.stroke();
