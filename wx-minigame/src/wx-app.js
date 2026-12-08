@@ -1058,6 +1058,56 @@ function createWeChatApp(options = {}) {
     cannot_evict_human: '无法减少人数，请先等待玩家离开'
   };
 
+  const THEME_ASSET_KEYS = {
+    spring_kite: 'colSpringKite',
+    summer_firefly: 'colSummerFirefly',
+    autumn_wheat: 'colAutumnWheat',
+    winter_hearth: 'colWinterHearth',
+    seaside_beacon: 'colLighthouse',
+    cloud_cat: 'colCloudCat'
+  };
+
+  function drawThemeBackdrop(ctx, box, theme, isNight, opts = {}) {
+    if (!theme || !box) return;
+    const radius = opts.radius ?? 14;
+    const assetKey = THEME_ASSET_KEYS[theme.id];
+    const artImg = assetKey ? assets.get(assetKey) : null;
+    const washRgb = theme.washRgb || '217, 167, 90';
+
+    ctx.save();
+    wxUi.roundRectPath(ctx, box.x, box.y, box.w, box.h, radius);
+    ctx.clip();
+
+    if (artImg) {
+      ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.55 : 0.88);
+      ctx.drawImage(artImg, box.x, box.y, box.w, box.h);
+    } else {
+      const grad = ctx.createLinearGradient(box.x, box.y, box.x, box.y + box.h);
+      const a = opts.washAlpha ?? 0.42;
+      if (isNight) {
+        grad.addColorStop(0, `rgba(${washRgb}, ${Math.min(0.65, a + 0.14)})`);
+        grad.addColorStop(0.6, theme.nightPaperHex || '#1D252E');
+        grad.addColorStop(1, `rgba(${washRgb}, ${Math.max(0.18, a - 0.1)})`);
+      } else {
+        grad.addColorStop(0, `rgba(${washRgb}, ${Math.min(0.55, a + 0.08)})`);
+        grad.addColorStop(0.55, theme.boardPaperHex || '#FBF7EA');
+        grad.addColorStop(1, `rgba(${washRgb}, ${Math.min(0.45, a)})`);
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(box.x, box.y, box.w, box.h);
+    }
+    ctx.restore();
+
+    if (opts.border) {
+      ctx.save();
+      wxUi.roundRectPath(ctx, box.x, box.y, box.w, box.h, radius);
+      ctx.strokeStyle = `rgba(${washRgb}, ${isNight ? 0.35 : 0.45})`;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   function formatRoomError(code) {
     const key = String(code || '').trim();
     return ROOM_ERROR_MESSAGES[key] || key || '房间操作失败，请重试';
@@ -1725,17 +1775,17 @@ function createWeChatApp(options = {}) {
     const boardH = Math.max(250, viewH - boardTop - footerH - 16);
     boardRect = { x: 14, y: boardTop, w: viewW - 28, h: boardH };
 
-    // Apply collection theme paper tint wash inside board
+    // Apply collection theme wallpaper & watercolor wash inside board
     const selThemeId = st.collection && st.collection.selectedTheme;
     if (selThemeId && selThemeId !== 'default') {
       const tTheme = CollectionCatalog.getThemeById(selThemeId);
       if (tTheme) {
-        ctx.save();
-        wxUi.roundRectPath(ctx, boardRect.x, boardRect.y, boardRect.w, boardRect.h, 18);
-        ctx.globalAlpha = isNight ? 0.22 : 0.28;
-        ctx.fillStyle = isNight ? tTheme.nightPaperHex : tTheme.boardPaperHex;
-        ctx.fill();
-        ctx.restore();
+        drawThemeBackdrop(ctx, boardRect, tTheme, isNight, {
+          radius: 18,
+          imgAlpha: isNight ? 0.26 : 0.32,
+          washAlpha: isNight ? 0.24 : 0.28,
+          border: true
+        });
       }
     }
 
@@ -2467,15 +2517,17 @@ function createWeChatApp(options = {}) {
         stacked: true,
         fill: isNight ? theme.nightPaperHex : theme.boardPaperHex
       });
-      const colArtImg = assets.get('colLighthouse');
-      if (colArtImg) {
-        ctx.save();
-        wxUi.roundRectPath(ctx, colCanvasBox.x + 2, colCanvasBox.y + 2, colCanvasBox.w - 4, colCanvasBox.h - 4, 12);
-        ctx.clip();
-        ctx.globalAlpha = isNight ? 0.55 : 0.88;
-        ctx.drawImage(colArtImg, colCanvasBox.x, colCanvasBox.y, colCanvasBox.w, colCanvasBox.h);
-        ctx.restore();
-      }
+      drawThemeBackdrop(ctx, {
+        x: colCanvasBox.x + 2,
+        y: colCanvasBox.y + 2,
+        w: colCanvasBox.w - 4,
+        h: colCanvasBox.h - 4
+      }, theme, isNight, {
+        radius: 12,
+        imgAlpha: isNight ? 0.62 : 0.90,
+        washAlpha: isNight ? 0.45 : 0.42,
+        border: false
+      });
 
       for (const [ia, ib] of theme.lines) {
         const A = theme.stars[ia], B = theme.stars[ib];

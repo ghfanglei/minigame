@@ -25,7 +25,12 @@ const ASSET_MANIFEST = {
   homeBtnLb: 'assets/ui/home/home-btn-lb.jpg',
   homeIconPause: 'assets/ui/home/home-icon-pause.png',
   homeIconMoon: 'assets/ui/home/home-icon-moon.png',
+  colSpringKite: 'assets/ui/screens/col-spring-kite.jpg',
+  colSummerFirefly: 'assets/ui/screens/col-summer-firefly.jpg',
+  colAutumnWheat: 'assets/ui/screens/col-autumn-wheat.jpg',
+  colWinterHearth: 'assets/ui/screens/col-winter-hearth.jpg',
   colLighthouse: 'assets/ui/screens/col-lighthouse.jpg',
+  colCloudCat: 'assets/ui/screens/col-cloud-cat.jpg',
   postcardSketch: 'assets/ui/screens/postcard-sketch.jpg',
   gameFrame: 'assets/ui/game/game-frame.jpg',
   gameDieOrb: 'assets/ui/game/game-die-orb.png'
