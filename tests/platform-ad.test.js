@@ -127,6 +127,7 @@ test('AdManager enforces Web mock, concurrent BUSY lock, WeChat 1004 daily-once 
   const wxEvents = [];
   const wxAd = new AdManager({
     wxEnv: fakeWx,
+    adUnitIdMap: { default: 'adunit-test-real-reward' },
     storage: wxStore,
     timeoutMs: 80,
     nowFn: () => Date.UTC(2026, 11, 6, 4, 0, 0), // 12:00 BJT

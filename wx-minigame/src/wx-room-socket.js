@@ -1,7 +1,7 @@
 'use strict';
 
 function toWsUrl(apiBaseUrl) {
-  const base = String(apiBaseUrl || 'https://star.qingningji.cn:8443').replace(/\/+$/, '');
+  const base = String(apiBaseUrl || 'https://star.qingningji.cn').replace(/\/+$/, '');
   if (base.startsWith('https://')) return 'wss://' + base.slice(8) + '/ws';
   if (base.startsWith('http://')) return 'ws://' + base.slice(7) + '/ws';
   return base + '/ws';

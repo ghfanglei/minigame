@@ -1,6 +1,6 @@
 'use strict';
 
-const API_BASE_URL = 'https://star.qingningji.cn:8443';
+const API_BASE_URL = 'https://star.qingningji.cn';
 const VERSION = '2.2.0';
 const ENABLE_WX_LOGIN = true;
 
