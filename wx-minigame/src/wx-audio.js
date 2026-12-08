@@ -84,7 +84,7 @@ function createWxAudio(wxEnv) {
   function ensureAmbient() {
     if (_destroyed) return null;
     if (ambientCtx) return ambientCtx;
-    ambientCtx = createManagedInnerAudio({ loop: true, volume: 0.14 });
+    ambientCtx = createManagedInnerAudio({ loop: true, volume: 0.22 });
     if (ambientCtx) {
       safeCall(() => { ambientCtx.src = SFX_SRCS.ambient; });
     }
@@ -120,7 +120,7 @@ function createWxAudio(wxEnv) {
     if (amb) {
       safeCall(() => {
         amb.loop = true;
-        amb.volume = 0.14;
+        amb.volume = 0.22;
         if (!amb.src) amb.src = SFX_SRCS.ambient;
         if (typeof amb.play === 'function') amb.play();
       });
