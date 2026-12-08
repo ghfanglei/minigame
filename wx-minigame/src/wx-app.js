@@ -2189,9 +2189,10 @@ function createWeChatApp(options = {}) {
       const liveTotal = (st.totalScore || 0) + (es.commercialScore || 0);
       const gap = st.nextRival.score - liveTotal;
       if (gap > 0 && gap <= 300) {
-        wxUi.drawPill(ctx, viewW / 2 - 115, boardRect.y + 42, 230, 24, `距离超越「${st.nextRival.nickname}」还差 ${gap} 分`, {
+        wxUi.drawPill(ctx, viewW / 2 - 115, boardRect.y + 8, 230, 22, `距离超越「${st.nextRival.nickname}」还差 ${gap} 分`, {
           isNight,
-          fill: isNight ? 'rgba(217,125,100,0.22)' : 'rgba(217,125,100,0.14)',
+          fill: isNight ? 'rgba(30,38,48,0.90)' : 'rgba(255,249,240,0.92)',
+          stroke: isNight ? 'rgba(230,142,119,0.45)' : 'rgba(217,125,100,0.45)',
           textColor: isNight ? '#E68E77' : '#B55B43',
           font: '11px sans-serif'
         });
