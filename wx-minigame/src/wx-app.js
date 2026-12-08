@@ -2630,8 +2630,22 @@ function createWeChatApp(options = {}) {
       );
       ctx.restore();
 
-      wxUi.drawPill(ctx, cx + 24, cy + cardH - 54, (cardW - 58) / 2, 36, '修改昵称', { isNight, font: '12.5px sans-serif' });
-      hits.addRect('lb_nick', cx + 24, cy + cardH - 54, (cardW - 58) / 2, 36, handleNicknameEditTap, 11);
+      if (st.lbType === 'friends') {
+        wxUi.drawPill(ctx, cx + 24, cy + cardH - 54, (cardW - 58) / 2, 36, '邀请好友', {
+          isNight,
+          active: true,
+          activeFill: '#D9A75A',
+          font: '12.5px sans-serif'
+        });
+        hits.addRect('lb_share', cx + 24, cy + cardH - 54, (cardW - 58) / 2, 36, () => {
+          audio.select();
+          trackEvent('share_click', { mode: 'friends_lb' });
+          wxShare.shareChallenge();
+        }, 11);
+      } else {
+        wxUi.drawPill(ctx, cx + 24, cy + cardH - 54, (cardW - 58) / 2, 36, '修改昵称', { isNight, font: '12.5px sans-serif' });
+        hits.addRect('lb_nick', cx + 24, cy + cardH - 54, (cardW - 58) / 2, 36, handleNicknameEditTap, 11);
+      }
 
       wxUi.drawPill(ctx, cx + 34 + (cardW - 58) / 2, cy + cardH - 54, (cardW - 58) / 2, 36, '关闭', { isNight, font: '12.5px sans-serif' });
       hits.addRect('lb_close', cx + 34 + (cardW - 58) / 2, cy + cardH - 54, (cardW - 58) / 2, 36, () => { st.modal = null; }, 11);
