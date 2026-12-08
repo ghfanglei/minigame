@@ -42,11 +42,21 @@ function renderFriendRows(canvas, entries, opts = {}) {
 
   const sorted = parseAndSortFriends(entries);
   if (!sorted.length) {
-    ctx.fillStyle = isNight ? '#9AA5B4' : '#8C827A';
-    ctx.font = '13px sans-serif';
+    const scale = Math.max(1, w / 300);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('暂无微信好友战绩，分享星图邀请好友吧～', w / 2, h / 2);
+
+    ctx.fillStyle = isNight ? 'rgba(217,167,90,0.65)' : 'rgba(217,167,90,0.75)';
+    ctx.font = `${Math.round(24 * scale)}px serif`;
+    ctx.fillText('✦', w / 2, h / 2 - 28 * scale);
+
+    ctx.fillStyle = isNight ? '#E2D9C2' : '#5E554E';
+    ctx.font = `${Math.round(15 * scale)}px serif`;
+    ctx.fillText('暂无微信好友战绩', w / 2, h / 2 + 4 * scale);
+
+    ctx.fillStyle = isNight ? '#9AA5B4' : '#8C827A';
+    ctx.font = `${Math.round(12 * scale)}px sans-serif`;
+    ctx.fillText('分享星图给好友，一起点亮排行吧～', w / 2, h / 2 + 28 * scale);
     return sorted;
   }
 
