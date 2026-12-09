@@ -196,9 +196,26 @@
     };
   }
 
-  function formatConstellationTitle(seed) {
+  function formatConstellationTitle(seed, date) {
     const idx = Math.abs(((seed == null ? 1 : seed) >>> 0) % CONSTELLATION_NAMES.length);
-    return `《今夜 · ${CONSTELLATION_NAMES[idx]}》`;
+    const d = date instanceof Date ? date : new Date();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `NO.${mm}${dd} · ${CONSTELLATION_NAMES[idx]}座`;
+  }
+
+  function formatGalleryPlaque(date, isNight) {
+    const d = date instanceof Date ? date : new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hour = d.getHours();
+    let period = '深夜';
+    if (hour >= 5 && hour < 11) period = '清晨';
+    else if (hour >= 11 && hour < 17) period = '午后';
+    else if (hour >= 17 && hour < 21) period = '傍晚';
+    const paper = isNight ? '夜纸' : '暖纸';
+    return `${yyyy} · ${mm} · ${dd}  ${period}绘于${paper}`;
   }
 
   function mulberry32(seed) {
@@ -316,6 +333,7 @@
     formatGentleEnding: formatGentleEnding,
     getRivalProfile: getRivalProfile,
     formatRivalQuote: formatRivalQuote,
-    formatConstellationTitle: formatConstellationTitle
+    formatConstellationTitle: formatConstellationTitle,
+    formatGalleryPlaque: formatGalleryPlaque
   };
 });

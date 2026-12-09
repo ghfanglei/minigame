@@ -805,17 +805,17 @@ function createWeChatApp(options = {}) {
   function formatHighlightLine(es, highlights) {
     const hl = highlights || { maxComboInMove: 0, maxAssimilateInMove: 0 };
     if (hl.maxAssimilateInMove >= 1) {
-      return `高光：一笔同化 ${hl.maxAssimilateInMove} 处星域`;
+      return `一笔同化 ${hl.maxAssimilateInMove} 处星域`;
     }
     if (hl.maxComboInMove >= 2) {
-      return `高光：一笔连成 ${hl.maxComboInMove} 处星域`;
+      return `一笔连成 ${hl.maxComboInMove} 处星域`;
     }
     const mySeat = st.mode === 'room' ? (st.mySeat || 1) : 1;
     const triCnt = (es && (es.playerTrisCount || (es.scores && es.scores[mySeat]))) || 0;
     if (triCnt > 0) {
-      return `高光：亲手点亮 ${triCnt} 处水彩星域`;
+      return `亲手点亮 ${triCnt} 处星域`;
     }
-    return '高光：静静绘完今夜的星轨';
+    return '静静绘完今夜的星轨';
   }
 
   function evaluateAchievements({ won, finalScore, stageNum, mode, highlights }) {
@@ -863,9 +863,13 @@ function createWeChatApp(options = {}) {
 
   function buildResultEnrichment(es, { mode, won, stageNum, finalScore, earnedStardust }) {
     const seed = (es && es.seed) || 1;
+    const nowDate = new Date();
     const constellationTitle = typeof StreakConfig.formatConstellationTitle === 'function'
-      ? StreakConfig.formatConstellationTitle(seed)
-      : '《今夜 · 折纸船》';
+      ? StreakConfig.formatConstellationTitle(seed, nowDate)
+      : 'NO.1209 · 折纸船座';
+    const galleryPlaque = typeof StreakConfig.formatGalleryPlaque === 'function'
+      ? StreakConfig.formatGalleryPlaque(nowDate, st.theme === 'night')
+      : `${nowDate.getFullYear()} · ${String(nowDate.getMonth() + 1).padStart(2, '0')} · ${String(nowDate.getDate()).padStart(2, '0')}  深夜绘于暖纸`;
     const rival = typeof StreakConfig.formatRivalQuote === 'function'
       ? StreakConfig.formatRivalQuote(stageNum || 1, Boolean(won), seed)
       : { name: '爱打盹的小猫头鹰', quote: won ? '你的星图真温柔呀！' : '歇一歇，明天的星星会更温柔。' };
@@ -891,6 +895,7 @@ function createWeChatApp(options = {}) {
 
     return {
       constellationTitle,
+      galleryPlaque,
       highlightText,
       rivalName: mode === 'room' ? '好友星旅人' : rival.name,
       rivalQuote: mode === 'room' ? (won ? '这一局连得真漂亮，下次再约一盘！' : '差一点点就翻盘啦，再来一局吧！') : rival.quote,
@@ -2684,86 +2689,94 @@ function createWeChatApp(options = {}) {
 
     if (st.modal === 'result') {
       const info = st.resultInfo || {};
-      const hasDoubleBtn = st.pendingDoubleBase >= 1;
-      const cardH = Math.min(viewH - 44, hasDoubleBtn ? 536 : 488);
       const openedDt = st.resultOpenedAt ? Math.max(0, now - st.resultOpenedAt) : 500;
-      const slideT = Math.min(1, openedDt / 280);
+      const slideT = Math.min(1, openedDt / 320);
       const slideEase = 1 - Math.pow(1 - slideT, 3);
-      const slideOffsetY = (1 - slideEase) * 26;
-      const cy = Math.max(22, (viewH - cardH) / 2) + slideOffsetY;
+      const slideOffsetY = (1 - slideEase) * 24;
+
+      // 美术馆藏书票式极简明信片：纯净单层暖纸/夜纸，留白占比 ≥ 45%，无多余花边与游戏感标签
+      const cardH = Math.min(392, Math.max(336, viewH - 168));
+      const actionAreaH = 98;
+      const totalBlockH = cardH + 18 + actionAreaH;
+      const cy = Math.max(24, (viewH - totalBlockH) / 2) + slideOffsetY;
+      const SERIF_FONT = '"Songti SC", "STSong", "Noto Serif SC", "PingFang SC", Georgia, serif';
       const HAND_FONT = '"Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", cursive, sans-serif';
 
+      const drawTrackedText = (text, centerX, y, tracking) => {
+        const chars = Array.from(String(text || ''));
+        if (!chars.length) return;
+        const widths = chars.map((ch) => ctx.measureText(ch).width);
+        const totalW = widths.reduce((a, b) => a + b, 0) + tracking * Math.max(0, chars.length - 1);
+        let curX = centerX - totalW / 2;
+        ctx.save();
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        for (let i = 0; i < chars.length; i++) {
+          ctx.fillText(chars[i], curX, y);
+          curX += widths[i] + tracking;
+        }
+        ctx.restore();
+      };
+
       ctx.save();
-      ctx.globalAlpha = Math.max(0.15, slideEase);
-      // Concept Art 03: Stacked postcard + starry washi tape + terracotta postmark
-      wxUi.drawCard(ctx, cx, cy, cardW, cardH, { isNight, radius: 14, stacked: true, stackAngle: -0.012 });
-      wxUi.drawWashiTape(ctx, viewW / 2, cy - 2, 108, 22, -0.05);
+      ctx.globalAlpha = Math.max(0.12, slideEase);
 
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
-      ctx.font = `500 21px ${HAND_FONT}`;
-      ctx.fillText(info.badgeText || '观星明信片', viewW / 2, cy + 36);
-
-      // Circular terracotta postmark (score)
-      wxUi.drawPostmark(ctx, cx + 46, cy + 54, 24, Number(info.stampScore || 0).toLocaleString(), {
+      // 纯净单层藏书票纸卡（无胶带、无叠纸、无多余花边）
+      wxUi.drawCard(ctx, cx, cy, cardW, cardH, {
         isNight,
-        angle: -0.08
+        radius: 10,
+        stacked: false,
+        shadow: true,
+        fill: isNight ? '#1C2430' : '#FAF6EE',
+        stroke: isNight ? 'rgba(244, 232, 193, 0.10)' : 'rgba(130, 112, 92, 0.14)'
       });
 
-      // Top-right colored commemorative achievement stamp when newly earned
+      // 当局新达成里程碑时，在右上角盖下一枚彩色纪念邮戳
       if (info.achievementStamp) {
         const stampDt = Math.max(0, openedDt - 150);
         const stP = Math.min(1, stampDt / 220);
-        const stScale = stP < 1 ? (1.45 - 0.45 * (1 - Math.pow(1 - stP, 3))) : 1;
-        const stCol = info.achievementStamp.color || '#D97D64';
-        const sx = cx + cardW - 50;
-        const sy = cy + 48;
+        const stScale = stP < 1 ? (1.42 - 0.42 * (1 - Math.pow(1 - stP, 3))) : 1;
+        const stCol = info.achievementStamp.color || '#C96F56';
+        const sx = cx + cardW - 48;
+        const sy = cy + 34;
         ctx.save();
         ctx.translate(sx, sy);
-        ctx.rotate(0.14);
+        ctx.rotate(0.13);
         ctx.scale(stScale, stScale);
-        ctx.globalAlpha = Math.min(1, stP * 1.4);
-        wxUi.roundRectPath(ctx, -38, -16, 76, 32, 6);
-        ctx.fillStyle = isNight ? 'rgba(34, 42, 54, 0.92)' : 'rgba(255, 251, 244, 0.95)';
+        ctx.globalAlpha = Math.min(0.92, stP * 1.4);
+        wxUi.roundRectPath(ctx, -36, -14, 72, 28, 4);
+        ctx.fillStyle = isNight ? 'rgba(28, 36, 48, 0.88)' : 'rgba(250, 246, 238, 0.92)';
         ctx.fill();
         ctx.strokeStyle = stCol;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = 1.6;
         ctx.stroke();
-        wxUi.roundRectPath(ctx, -34, -12, 68, 24, 4);
-        ctx.lineWidth = 0.9;
-        ctx.setLineDash([2.5, 2]);
+        wxUi.roundRectPath(ctx, -32, -10, 64, 20, 2.5);
+        ctx.lineWidth = 0.8;
+        ctx.setLineDash([2.2, 2]);
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = stCol;
-        ctx.font = 'bold 11px "PingFang SC", sans-serif';
+        ctx.font = '600 10.5px "PingFang SC", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(`✦ ${info.achievementStamp.label}`, 0, 0.5);
         ctx.restore();
       }
 
-      // Central real miniature watercolor artwork drawn by player (es.stars / es.edges / es.triangles)
-      const artW = cardW - 44;
-      const artH = 122;
-      const artX = cx + 22;
-      const artY = cy + 62;
+      // 正中央：无框等比微缩真实水彩星图（完整渲染 es.stars / es.edges / es.triangles）
+      const artPadX = 36;
+      const artW = cardW - artPadX * 2;
+      const artH = Math.round(cardH * 0.39);
+      const artX = cx + artPadX;
+      const artY = cy + 30;
       const art = info.artSnapshot || (st.engineState ? {
         stars: st.engineState.stars || [],
         edges: st.engineState.edges || [],
         triangles: st.engineState.triangles || []
       } : { stars: [], edges: [], triangles: [] });
 
-      wxUi.drawCard(ctx, artX, artY, artW, artH, {
-        isNight,
-        radius: 12,
-        shadow: false,
-        fill: isNight ? 'rgba(22, 30, 42, 0.88)' : 'rgba(252, 249, 242, 0.96)',
-        stroke: isNight ? 'rgba(244,232,193,0.20)' : 'rgba(150,130,108,0.28)'
-      });
-
       if (art.stars && art.stars.length > 0) {
-        const vpMini = Engine.computeViewportTransform(artW - 16, artH - 14);
+        const vpMini = Engine.computeViewportTransform(artW, artH);
         const washImg = assets.get('watercolorWash');
         const connected = new Set();
         for (const e of art.edges || []) {
@@ -2771,9 +2784,10 @@ function createWeChatApp(options = {}) {
           connected.add(e.b);
         }
         ctx.save();
-        wxUi.roundRectPath(ctx, artX + 2, artY + 2, artW - 4, artH - 4, 10);
+        ctx.beginPath();
+        ctx.rect(artX - 4, artY - 4, artW + 8, artH + 8);
         ctx.clip();
-        ctx.translate(artX + 8 + vpMini.offsetX, artY + 7 + vpMini.offsetY);
+        ctx.translate(artX + vpMini.offsetX, artY + vpMini.offsetY);
         ctx.scale(vpMini.scale, vpMini.scale);
 
         for (const t of art.triangles || []) {
@@ -2786,42 +2800,41 @@ function createWeChatApp(options = {}) {
           const A = art.stars[e.a], B = art.stars[e.b];
           if (!A || !B) continue;
           const col = Renderer.getSeatColor(e.owner || 1, isNight).rgb;
-          Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, 0.9)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.8);
+          Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, 0.88)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.6);
         }
         for (const s of art.stars) {
           const isConn = connected.size === 0 || connected.has(s.id);
           ctx.save();
-          if (!isConn) ctx.globalAlpha = 0.22;
-          ctx.fillStyle = s.golden ? '#E2B45A' : (isNight ? '#F4E8C1' : '#5B4C3E');
+          if (!isConn) ctx.globalAlpha = 0.16;
+          ctx.fillStyle = s.golden ? '#D9A84E' : (isNight ? '#F4E8C1' : '#5A4B3C');
           ctx.beginPath();
-          ctx.arc(s.x, s.y, isConn ? 5.2 : 3.2, 0, Math.PI * 2);
+          ctx.arc(s.x, s.y, isConn ? 4.8 : 2.8, 0, Math.PI * 2);
           ctx.fill();
           ctx.restore();
         }
         ctx.restore();
       }
 
-      // Poetic constellation title
-      ctx.fillStyle = isNight ? '#EAC574' : '#6A5238';
-      ctx.font = `600 15px ${HAND_FONT}`;
-      ctx.fillText(info.constellationTitle || '《今夜 · 折纸船》', viewW / 2, artY + artH + 16);
+      // 星图下方：极简天文编号与诗意星座名（如 NO.1209 · 折纸船座）
+      const titleY = artY + artH + 22;
+      ctx.fillStyle = isNight ? '#EFE3C2' : '#43382E';
+      ctx.font = `500 15px ${SERIF_FONT}`;
+      drawTrackedText(info.constellationTitle || 'NO.1209 · 折纸船座', viewW / 2, titleY, 1.4);
 
-      // Highlight one-liner pill
-      const hlY = artY + artH + 30;
-      wxUi.drawPill(ctx, cx + 22, hlY, cardW - 44, 24, `✦ ${info.highlightText || '高光：静静绘完今夜的星轨'}`, {
-        isNight,
-        fill: isNight ? 'rgba(234,197,116,0.14)' : 'rgba(240,224,196,0.56)',
-        stroke: isNight ? 'rgba(234,197,116,0.28)' : 'rgba(199,163,90,0.34)',
-        textColor: isNight ? '#EAC574' : '#6A5846',
-        font: '500 11.5px "PingFang SC", sans-serif'
-      });
+      // 单步高光短句（无药丸边框，克制纯文字）
+      const hlY = titleY + 24;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = isNight ? 'rgba(234, 197, 116, 0.86)' : 'rgba(138, 102, 58, 0.88)';
+      ctx.font = '400 12px "PingFang SC", sans-serif';
+      ctx.fillText(info.highlightText || '静静绘完今夜的星轨', viewW / 2, hlY);
 
-      // Storybook rival gentle quote (auto-wrapped to max 2 lines)
-      const quoteTopY = hlY + 34;
+      // 当前绘本对手的一行温柔留话（自动换至最多 2 行）
+      const quoteTopY = hlY + 22;
       const rivalLine = `${info.rivalName || '爱打盹的小猫头鹰'}：「${info.rivalQuote || info.headline || '微光已留在掌心'}」`;
-      ctx.fillStyle = isNight ? '#D8D2C5' : '#5B4E42';
-      ctx.font = `12px ${HAND_FONT}`;
-      const maxCharsPerLine = Math.max(16, Math.floor((cardW - 52) / 12.2));
+      ctx.fillStyle = isNight ? 'rgba(216, 210, 197, 0.82)' : 'rgba(91, 78, 66, 0.82)';
+      ctx.font = `11.5px ${HAND_FONT}`;
+      const maxCharsPerLine = Math.max(17, Math.floor((cardW - 56) / 11.8));
       const quoteLines = [];
       for (let idx = 0; idx < rivalLine.length && quoteLines.length < 2; idx += maxCharsPerLine) {
         let seg = rivalLine.slice(idx, idx + maxCharsPerLine);
@@ -2834,8 +2847,8 @@ function createWeChatApp(options = {}) {
         ctx.fillText(quoteLines[li], viewW / 2, quoteTopY + li * 16);
       }
 
-      // "我的星空" active theme miniature progress bar + flying stardust animation
-      const progY = quoteTopY + 34;
+      // 轻量「我的星空」主题插画微缩进度条（无外框）+ 克制星尘粒子飞入跳字微动效
+      const progY = cy + cardH - 64;
       const activeThemeId = (st.collection && st.collection.selectedTheme && st.collection.selectedTheme !== 'default')
         ? st.collection.selectedTheme
         : (st.colThemeId || CollectionCatalog.COLLECTION_THEMES[0].id);
@@ -2844,99 +2857,76 @@ function createWeChatApp(options = {}) {
       const litCount = Math.min(24, Array.isArray(litList) ? litList.length : 0);
       const earnedDust = Math.max(0, Number(info.earnedStardust) || 0);
       const dustFlyP = Math.min(1, openedDt / 650);
-      const progBoxX = cx + 22;
-      const progBoxW = cardW - 44;
+      const barX = cx + 44;
+      const barW = cardW - 88;
+      const barYPos = progY + 14;
+      const barH = 4;
 
-      wxUi.drawCard(ctx, progBoxX, progY, progBoxW, 38, {
-        isNight,
-        radius: 10,
-        shadow: false,
-        fill: isNight ? 'rgba(30, 40, 54, 0.85)' : 'rgba(247, 242, 232, 0.92)',
-        stroke: isNight ? 'rgba(244,232,193,0.16)' : 'rgba(150,130,108,0.22)'
-      });
       ctx.save();
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
-      ctx.font = '500 11px "PingFang SC", sans-serif';
-      ctx.fillText(`我的星空 · ${activeTheme.title}`, progBoxX + 10, progY + 12);
+      ctx.fillStyle = isNight ? 'rgba(232, 224, 206, 0.68)' : 'rgba(104, 92, 80, 0.72)';
+      ctx.font = '400 10.5px "PingFang SC", sans-serif';
+      ctx.fillText(`我的星空 · ${activeTheme.title}`, barX, progY + 2);
       ctx.textAlign = 'right';
-      ctx.fillStyle = isNight ? '#EAC574' : '#8A6B38';
-      ctx.fillText(`${litCount}/24  ✦ 星尘 ${(st.collection && st.collection.stardust) || 0}`, progBoxX + progBoxW - 10, progY + 12);
+      ctx.fillStyle = isNight ? 'rgba(234, 197, 116, 0.80)' : 'rgba(138, 107, 56, 0.80)';
+      ctx.fillText(`${litCount}/24`, barX + barW, progY + 2);
 
-      const barX = progBoxX + 10;
-      const barYPos = progY + 24;
-      const barW = progBoxW - 20;
-      const barH = 7;
-      wxUi.roundRectPath(ctx, barX, barYPos, barW, barH, 3.5);
-      ctx.fillStyle = isNight ? 'rgba(244,232,193,0.14)' : 'rgba(130,114,96,0.16)';
+      wxUi.roundRectPath(ctx, barX, barYPos, barW, barH, 2);
+      ctx.fillStyle = isNight ? 'rgba(244, 232, 193, 0.12)' : 'rgba(130, 114, 96, 0.14)';
       ctx.fill();
       const fillFrac = Math.max(0.03, litCount / 24);
-      wxUi.roundRectPath(ctx, barX, barYPos, Math.max(7, barW * fillFrac), barH, 3.5);
-      ctx.fillStyle = activeTheme.accentHex || '#D9A75A';
+      wxUi.roundRectPath(ctx, barX, barYPos, Math.max(4, barW * fillFrac), barH, 2);
+      ctx.fillStyle = activeTheme.accentHex || '#D4A559';
       ctx.fill();
 
-      // Flying stardust motes & floating "+N 星尘" pop-up into progress bar
       if (earnedDust > 0 && openedDt < 1400) {
         const targetX = barX + barW * fillFrac;
         const targetY = barYPos + barH / 2;
         if (dustFlyP < 1) {
-          for (let di = 0; di < Math.min(5, earnedDust + 1); di++) {
-            const p = Math.max(0, Math.min(1, dustFlyP * 1.25 - di * 0.08));
+          for (let di = 0; di < Math.min(4, earnedDust + 1); di++) {
+            const p = Math.max(0, Math.min(1, dustFlyP * 1.25 - di * 0.09));
             const easeP = 1 - Math.pow(1 - p, 3);
-            const sx0 = viewW / 2 + (di - 2) * 22;
-            const sy0 = artY + artH - 12;
+            const sx0 = viewW / 2 + (di - 1.5) * 20;
+            const sy0 = artY + artH - 8;
             const px = sx0 + (targetX - sx0) * easeP;
-            const py = sy0 + (targetY - sy0) * easeP - Math.sin(easeP * Math.PI) * 18;
-            ctx.fillStyle = '#F3C969';
+            const py = sy0 + (targetY - sy0) * easeP - Math.sin(easeP * Math.PI) * 14;
+            ctx.fillStyle = 'rgba(243, 201, 105, 0.85)';
             ctx.beginPath();
-            ctx.arc(px, py, 3.2 * (1 - 0.35 * easeP), 0, Math.PI * 2);
+            ctx.arc(px, py, 2.4 * (1 - 0.35 * easeP), 0, Math.PI * 2);
             ctx.fill();
           }
         }
-        const popT = Math.min(1, Math.max(0, (openedDt - 220) / 900));
-        if (openedDt >= 220) {
-          ctx.globalAlpha = Math.max(0, 1 - popT * 0.85);
+        const popT = Math.min(1, Math.max(0, (openedDt - 240) / 900));
+        if (openedDt >= 240) {
+          ctx.globalAlpha = Math.max(0, 1 - popT * 0.88);
           ctx.textAlign = 'center';
-          ctx.fillStyle = '#D98B3A';
-          ctx.font = 'bold 12px "PingFang SC", sans-serif';
-          ctx.fillText(`+${earnedDust} 星尘`, Math.min(progBoxX + progBoxW - 36, Math.max(progBoxX + 36, targetX)), barYPos - 6 - popT * 14);
+          ctx.fillStyle = isNight ? '#EAC574' : '#B87B32';
+          ctx.font = '500 11px "PingFang SC", sans-serif';
+          ctx.fillText(`+${earnedDust}`, Math.min(barX + barW - 16, Math.max(barX + 16, targetX)), barYPos - 8 - popT * 12);
         }
       }
       ctx.restore();
 
-      let btnY = progY + 48;
-      if (hasDoubleBtn) {
-        wxUi.drawWatercolorPill(ctx, cx + 24, btnY, cardW - 48, 38, '✦ 双倍点亮星空（星尘 ×2）', {
-          isNight,
-          variant: 'outline',
-          stroke: '#D8A852',
-          font: '12.5px sans-serif'
-        });
-        hits.addRect('res_double', cx + 24, btnY, cardW - 48, 38, async () => {
-          if (!adManager || adManager.busy || !(st.pendingDoubleBase >= 1)) return;
-          const adRes = await adManager.showRewardAd('double_star', { base: st.pendingDoubleBase });
-          if (!adRes.success) return;
-          const res = await transport.collectionAction({
-            userId: st.userId,
-            action: 'double_star',
-            baseStardust: st.pendingDoubleBase,
-            adToken: adRes.adToken
-          });
-          if (res && res.data && res.data.collection) st.collection = res.data.collection;
-          else st.collection.stardust = (st.collection.stardust || 0) + st.pendingDoubleBase;
-          st.pendingDoubleBase = 0;
-          showToast('双倍星尘已收入我的星空！');
-        }, 11);
-        btnY += 46;
-      }
+      // 卡片底部美术馆展签：11px、宽字间距、透明度 58% 暖灰棕小字
+      const plaqueY = cy + cardH - 22;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.12, slideEase) * 0.58;
+      ctx.fillStyle = isNight ? '#C8BFA8' : '#7A6E63';
+      ctx.font = '400 11px "PingFang SC", sans-serif';
+      drawTrackedText(info.galleryPlaque || '2026 · 12 · 09  深夜绘于暖纸', viewW / 2, plaqueY, 1.8);
+      ctx.restore();
 
-      wxUi.drawWatercolorPill(ctx, cx + 24, btnY, cardW - 48, 44, info.nextBtnText || '再来一局', {
+      // 卡片下方克制操作区：仅保留 1 个暖金主按钮 + 2 个极轻文字/线框次入口
+      const primaryY = cy + cardH + 18;
+      const primaryW = Math.min(cardW - 36, 236);
+      const primaryX = (viewW - primaryW) / 2;
+      wxUi.drawWatercolorPill(ctx, primaryX, primaryY, primaryW, 44, info.nextBtnText || '再来一局', {
         isNight,
         variant: 'gold',
         font: '600 15px serif'
       });
-      hits.addRect('res_next', cx + 24, btnY, cardW - 48, 44, () => {
+      hits.addRect('res_next', primaryX, primaryY, primaryW, 44, () => {
         audio.select();
         st.modal = null;
         if (st.mode === 'streak') {
@@ -2971,20 +2961,45 @@ function createWeChatApp(options = {}) {
           startStageOrChallenge('stage');
         }
       }, 11);
-      btnY += 52;
 
-      wxUi.drawPill(ctx, cx + 22, btnY, (cardW - 52) / 2, 38, '递一张星图战书', { isNight, font: '12.5px sans-serif' });
-      hits.addRect('res_share', cx + 22, btnY, (cardW - 52) / 2, 38, () => {
+      // 2 个极轻文字/线框次入口
+      const subY = primaryY + 56;
+      const subW = 112;
+      const subGap = 20;
+      const subLeftX = viewW / 2 - subW - subGap / 2;
+      const subRightX = viewW / 2 + subGap / 2;
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '400 12.5px "PingFang SC", sans-serif';
+      const subStroke = isNight ? 'rgba(244, 232, 193, 0.22)' : 'rgba(255, 251, 244, 0.36)';
+      const subText = isNight ? 'rgba(244, 232, 193, 0.82)' : 'rgba(255, 250, 242, 0.90)';
+
+      wxUi.roundRectPath(ctx, subLeftX, subY, subW, 34, 17);
+      ctx.strokeStyle = subStroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = subText;
+      ctx.fillText('递一张战书', subLeftX + subW / 2, subY + 17);
+      hits.addRect('res_share', subLeftX, subY, subW, 34, () => {
         trackEvent('share_click', { mode: st.mode });
         wxShare.shareChallenge();
       }, 11);
 
-      wxUi.drawPill(ctx, cx + 30 + (cardW - 52) / 2, btnY, (cardW - 52) / 2, 38, '返回首页', { isNight, font: '12.5px sans-serif' });
-      hits.addRect('res_home', cx + 30 + (cardW - 52) / 2, btnY, (cardW - 52) / 2, 38, () => {
+      wxUi.roundRectPath(ctx, subRightX, subY, subW, 34, 17);
+      ctx.strokeStyle = subStroke;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = subText;
+      ctx.fillText('返回首页', subRightX + subW / 2, subY + 17);
+      hits.addRect('res_home', subRightX, subY, subW, 34, () => {
         st.modal = null;
         st.screen = 'home';
         refreshProfile();
       }, 11);
+      ctx.restore();
+
       ctx.restore();
       return;
     }
