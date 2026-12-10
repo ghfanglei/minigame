@@ -37,8 +37,6 @@ function renderFriendRows(canvas, entries, opts = {}) {
   const h = canvas.height || 260;
 
   ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = isNight ? '#212A37' : '#FDFBF7';
-  ctx.fillRect(0, 0, w, h);
 
   const sorted = parseAndSortFriends(entries);
   if (!sorted.length) {
@@ -60,25 +58,42 @@ function renderFriendRows(canvas, entries, opts = {}) {
     return sorted;
   }
 
-  const rowH = 38;
+  const rowH = 42;
   sorted.slice(0, Math.floor(h / rowH)).forEach((item, idx) => {
-    const y = 8 + idx * rowH;
-    ctx.fillStyle = isNight ? 'rgba(255,255,255,0.04)' : 'rgba(120,114,106,0.07)';
-    ctx.fillRect(8, y, w - 16, rowH - 6);
+    const y = 6 + idx * rowH;
+    const rh = rowH - 8;
+    const r = 12;
+    ctx.fillStyle = isNight ? 'rgba(255, 250, 238, 0.08)' : 'rgba(92, 76, 58, 0.06)';
+    if (typeof ctx.beginPath === 'function' && typeof ctx.quadraticCurveTo === 'function') {
+      ctx.beginPath();
+      ctx.moveTo(6 + r, y);
+      ctx.lineTo(w - 6 - r, y);
+      ctx.quadraticCurveTo(w - 6, y, w - 6, y + r);
+      ctx.lineTo(w - 6, y + rh - r);
+      ctx.quadraticCurveTo(w - 6, y + rh, w - 6 - r, y + rh);
+      ctx.lineTo(6 + r, y + rh);
+      ctx.quadraticCurveTo(6, y + rh, 6, y + rh - r);
+      ctx.lineTo(6, y + r);
+      ctx.quadraticCurveTo(6, y, 6 + r, y);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.fillRect(6, y, w - 12, rh);
+    }
 
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillStyle = idx < 3 ? '#D97D64' : (isNight ? '#F4E8C1' : '#4A443F');
     ctx.font = 'bold 13px sans-serif';
-    ctx.fillText(`#${item.rank}`, 18, y + (rowH - 6) / 2);
+    ctx.fillText(`#${item.rank}`, 18, y + rh / 2);
 
     ctx.fillStyle = isNight ? '#F4E8C1' : '#4A443F';
     ctx.font = '13px sans-serif';
-    ctx.fillText(item.nickname, 52, y + (rowH - 6) / 2);
+    ctx.fillText(item.nickname, 52, y + rh / 2);
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = isNight ? '#9AA5B4' : '#6E6C66';
-    ctx.fillText(`${item.score} 分`, w - 18, y + (rowH - 6) / 2);
+    ctx.fillStyle = isNight ? '#C8BFA8' : '#6E6C66';
+    ctx.fillText(`${item.score} 分`, w - 18, y + rh / 2);
   });
 
   return sorted;

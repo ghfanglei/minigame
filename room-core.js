@@ -78,6 +78,9 @@
       this.roomIdleTtlMs = Number.isFinite(opts.roomIdleTtlMs) && opts.roomIdleTtlMs > 0
         ? opts.roomIdleTtlMs
         : 30 * 60 * 1000;
+      this.waitingRoomTtlMs = Number.isFinite(opts.waitingRoomTtlMs) && opts.waitingRoomTtlMs > 0
+        ? opts.waitingRoomTtlMs
+        : 15 * 60 * 1000;
       this.rooms = new Map();
       this._codeSeq = 0;
     }
@@ -97,7 +100,8 @@
       const removed = [];
       for (const [code, room] of this.rooms.entries()) {
         const lastActive = Number(room.updatedAt || room.createdAt || 0);
-        if (ts - lastActive >= this.roomIdleTtlMs) {
+        const ttl = room.status === 'waiting' ? this.waitingRoomTtlMs : this.roomIdleTtlMs;
+        if (ts - lastActive >= ttl) {
           this.rooms.delete(code);
           removed.push(code);
         }

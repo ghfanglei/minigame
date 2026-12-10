@@ -238,6 +238,16 @@ function createWxAudio(wxEnv) {
         this.tone(PENTATONIC_FREQS[idx], 0.12, 'triangle', 0.045);
       }
     },
+    roomJoinChime() {
+      // Reuse existing pentatonic assets: Mi (index 2) -> 90ms -> Sol (index 3)
+      const playNote = (idx, vol) => {
+        if (!playPooledSfx(PENTATONIC_SRCS[idx], vol)) {
+          this.tone(PENTATONIC_FREQS[idx], 0.24, 'sine', 0.065, 0);
+        }
+      };
+      playNote(2, 0.62);
+      scheduleTimer(() => playNote(3, 0.68), 90);
+    },
     line() {
       if (!playPooledSfx(SFX_SRCS.line, 0.52)) {
         this.tone(523.25, 0.22, 'sine', 0.045);

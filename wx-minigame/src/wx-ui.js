@@ -26,42 +26,27 @@ function drawCard(ctx, x, y, w, h, opts = {}) {
     return;
   }
 
-  // Optional stacked-paper shadow underneath (hand-drawn postcard feel)
-  if (opts.stacked) {
-    ctx.save();
-    ctx.translate(x + w / 2, y + h / 2);
-    ctx.rotate(opts.stackAngle || -0.015);
-    roundRectPath(ctx, -w / 2 - 4, -h / 2 + 4, w + 8, h + 2, r);
-    ctx.fillStyle = isNight ? 'rgba(18, 25, 36, 0.72)' : 'rgba(218, 198, 170, 0.55)';
-    ctx.fill();
-    ctx.restore();
-  }
-
+  // Soft diffused ambient shadow (no hard outlines)
   if (opts.shadow !== false) {
     ctx.save();
-    roundRectPath(ctx, x, y + 3, w, h, r);
-    ctx.fillStyle = isNight ? 'rgba(0, 0, 0, 0.28)' : 'rgba(130, 112, 92, 0.12)';
+    roundRectPath(ctx, x, y + 6, w, h, r);
+    ctx.fillStyle = isNight ? 'rgba(4, 8, 16, 0.34)' : 'rgba(116, 96, 74, 0.10)';
+    ctx.fill();
+    roundRectPath(ctx, x, y + 2, w, h, r);
+    ctx.fillStyle = isNight ? 'rgba(4, 8, 16, 0.18)' : 'rgba(116, 96, 74, 0.06)';
     ctx.fill();
     ctx.restore();
   }
 
   roundRectPath(ctx, x, y, w, h, r);
-  ctx.fillStyle = opts.fill || (isNight ? '#212C3B' : '#FAF6EE');
+  ctx.fillStyle = opts.fill || (isNight ? 'rgba(29, 39, 54, 0.94)' : 'rgba(250, 246, 238, 0.96)');
   ctx.fill();
 
-  // Hand-drawn double pencil border
-  ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.22)' : 'rgba(92,80,68,0.34)');
-  ctx.lineWidth = opts.lineWidth != null ? opts.lineWidth : 1.3;
-  ctx.stroke();
-
-  if (opts.handDrawn !== false) {
-    ctx.save();
-    ctx.globalAlpha = 0.45;
-    roundRectPath(ctx, x + 0.8, y + 0.6, w - 1.6, h - 1.2, Math.max(2, r - 1));
-    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.14)' : 'rgba(92,80,68,0.22)');
-    ctx.lineWidth = 0.8;
+  // Only draw border when explicitly requested
+  if (opts.border === true && opts.stroke && opts.stroke !== 'transparent') {
+    ctx.strokeStyle = opts.stroke;
+    ctx.lineWidth = opts.lineWidth != null ? opts.lineWidth : 1;
     ctx.stroke();
-    ctx.restore();
   }
   ctx.restore();
 }
@@ -73,35 +58,29 @@ function drawWatercolorPill(ctx, x, y, w, h, text, opts = {}) {
   const disabled = Boolean(opts.disabled);
 
   ctx.save();
-  if (disabled) ctx.globalAlpha = 0.48;
+  if (disabled) ctx.globalAlpha = 0.52;
 
-  if (opts.img) {
+  if (opts.img && !isNight) {
     ctx.drawImage(opts.img, x, y, w, h);
-  } else {
-  // Soft warm paper shadow
-  ctx.save();
-  roundRectPath(ctx, x, y + 3, w, h, r);
-  ctx.fillStyle = isNight ? 'rgba(0,0,0,0.32)' : 'rgba(140, 118, 92, 0.16)';
-  ctx.fill();
-  ctx.restore();
-
-  if (variant === 'gold') {
-    // Outer cream sticker rim (matches concept art 05 / 03 / 04 / 08)
-    roundRectPath(ctx, x - 3, y - 3, w + 6, h + 6, r + 3);
-    ctx.fillStyle = isNight ? 'rgba(42, 52, 66, 0.82)' : 'rgba(253, 249, 242, 0.96)';
+  } else if (variant === 'gold') {
+    // Soft diffused warm glow shadow underneath primary CTA (zero hard outline)
+    ctx.save();
+    roundRectPath(ctx, x, y + 5, w, h, r);
+    ctx.fillStyle = isNight ? 'rgba(206, 156, 68, 0.18)' : 'rgba(196, 140, 48, 0.22)';
     ctx.fill();
+    ctx.restore();
 
     // Warm golden-ochre watercolor wash
     roundRectPath(ctx, x, y, w, h, r);
     const grad = ctx.createLinearGradient(x, y, x + w, y + h);
     if (isNight) {
-      grad.addColorStop(0, '#C89B4F');
-      grad.addColorStop(0.5, '#D8AD5E');
-      grad.addColorStop(1, '#B9873E');
+      grad.addColorStop(0, '#CFA052');
+      grad.addColorStop(0.5, '#DFB564');
+      grad.addColorStop(1, '#BE8D42');
     } else {
-      grad.addColorStop(0, '#E8C574');
-      grad.addColorStop(0.45, '#DFB257');
-      grad.addColorStop(1, '#E5BC64');
+      grad.addColorStop(0, '#EAC878');
+      grad.addColorStop(0.5, '#E1B55B');
+      grad.addColorStop(1, '#E6BE68');
     }
     ctx.fillStyle = opts.fill || grad;
     ctx.fill();
@@ -110,35 +89,20 @@ function drawWatercolorPill(ctx, x, y, w, h, text, opts = {}) {
     ctx.save();
     roundRectPath(ctx, x, y, w, h, r);
     ctx.clip();
-    ctx.fillStyle = isNight ? 'rgba(255, 232, 170, 0.14)' : 'rgba(255, 246, 214, 0.32)';
+    ctx.fillStyle = isNight ? 'rgba(255, 236, 180, 0.16)' : 'rgba(255, 248, 224, 0.34)';
     ctx.beginPath();
-    ctx.ellipse(x + w * 0.28, y + h * 0.35, w * 0.32, h * 0.45, -0.1, 0, Math.PI * 2);
+    ctx.ellipse(x + w * 0.28, y + h * 0.32, w * 0.34, h * 0.48, -0.1, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = isNight ? 'rgba(158, 102, 34, 0.22)' : 'rgba(196, 140, 48, 0.22)';
+    ctx.fillStyle = isNight ? 'rgba(158, 102, 34, 0.18)' : 'rgba(196, 140, 48, 0.16)';
     ctx.beginPath();
     ctx.ellipse(x + w * 0.78, y + h * 0.72, w * 0.3, h * 0.42, 0.12, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
-
-    // Hand-drawn ink outline
-    roundRectPath(ctx, x, y, w, h, r);
-    ctx.strokeStyle = isNight ? 'rgba(244, 224, 170, 0.48)' : 'rgba(116, 86, 46, 0.62)';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
   } else {
-    // Outline paper pill (matches "递给朋友", "预览纸纹", "发给微信好友")
+    // Borderless soft translucent secondary pill (day: 7% warm brown, night: 10% warm white)
     roundRectPath(ctx, x, y, w, h, r);
-    ctx.fillStyle = opts.fill || (isNight ? 'rgba(33, 44, 59, 0.92)' : '#FAF6EE');
+    ctx.fillStyle = opts.fill || (isNight ? 'rgba(255, 250, 238, 0.10)' : 'rgba(92, 76, 58, 0.075)');
     ctx.fill();
-    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244, 232, 193, 0.34)' : 'rgba(92, 80, 68, 0.56)');
-    ctx.lineWidth = opts.lineWidth || 1.3;
-    ctx.stroke();
-    ctx.save();
-    ctx.globalAlpha = 0.4;
-    roundRectPath(ctx, x + 1, y + 0.8, w - 2, h - 1.6, Math.max(2, r - 1));
-    ctx.stroke();
-    ctx.restore();
-  }
   }
 
   ctx.fillStyle = opts.textColor || (variant === 'gold'
@@ -169,18 +133,26 @@ function drawPill(ctx, x, y, w, h, text, opts = {}) {
   const disabled = Boolean(opts.disabled);
   ctx.save();
   if (disabled) ctx.globalAlpha = 0.48;
+  if (opts.shadow) {
+    ctx.save();
+    roundRectPath(ctx, x, y + 4, w, h, r);
+    ctx.fillStyle = isNight ? 'rgba(4, 8, 16, 0.28)' : 'rgba(116, 96, 74, 0.12)';
+    ctx.fill();
+    ctx.restore();
+  }
   roundRectPath(ctx, x, y, w, h, r);
   if (opts.fill) {
     ctx.fillStyle = opts.fill;
   } else if (active) {
     ctx.fillStyle = opts.activeFill || (isNight ? '#D99B52' : '#E3BA62');
   } else {
-    ctx.fillStyle = isNight ? 'rgba(35, 45, 59, 0.92)' : 'rgba(250, 246, 238, 0.95)';
+    ctx.fillStyle = isNight ? 'rgba(255, 250, 238, 0.10)' : 'rgba(92, 76, 58, 0.075)';
   }
   ctx.fill();
 
-  if (opts.stroke || !active) {
-    ctx.strokeStyle = opts.stroke || (isNight ? 'rgba(244,232,193,0.28)' : 'rgba(92,80,68,0.34)');
+  // Borderless by default; only draw stroke if explicitly opted in with opts.border === true
+  if (opts.border === true && opts.stroke && opts.stroke !== 'transparent') {
+    ctx.strokeStyle = opts.stroke;
     ctx.lineWidth = opts.lineWidth || 1.2;
     ctx.stroke();
   }
@@ -208,29 +180,17 @@ function drawPostageStamp(ctx, cx, cy, w, h, opts = {}) {
   ctx.translate(cx, cy);
   ctx.rotate(angle);
 
-  if (opts.img) {
+  if (opts.img && !isNight) {
     ctx.drawImage(opts.img, -w / 2, -h / 2, w, h);
   } else {
-  // Outer stamp paper with scalloped notches
-  ctx.fillStyle = opts.paperFill || (isNight ? '#283344' : '#FBF7EE');
-  ctx.strokeStyle = opts.borderColor || (isNight ? 'rgba(244,232,193,0.4)' : 'rgba(116,96,78,0.55)');
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.rect(-w / 2, -h / 2, w, h);
-  ctx.fill();
-  ctx.stroke();
-
-  // Inner colored stamp frame
-  const pad = opts.pad != null ? opts.pad : 4;
-  ctx.fillStyle = opts.innerFill || (isNight ? 'rgba(217, 134, 102, 0.32)' : 'rgba(217, 148, 114, 0.42)');
-  ctx.fillRect(-w / 2 + pad, -h / 2 + pad, w - pad * 2, h - pad * 2);
-  ctx.strokeStyle = opts.innerStroke || (isNight ? 'rgba(244,232,193,0.35)' : 'rgba(128,88,66,0.55)');
-  ctx.lineWidth = 0.9;
-  ctx.strokeRect(-w / 2 + pad, -h / 2 + pad, w - pad * 2, h - pad * 2);
+    // Borderless soft terracotta badge
+    roundRectPath(ctx, -w / 2, -h / 2, w, h, Math.min(10, h / 2));
+    ctx.fillStyle = opts.innerFill || (isNight ? 'rgba(217, 134, 102, 0.34)' : 'rgba(217, 134, 102, 0.28)');
+    ctx.fill();
   }
 
   if (opts.text) {
-    ctx.fillStyle = opts.textColor || (isNight ? '#F4E8C1' : '#5E3A26');
+    ctx.fillStyle = opts.textColor || (isNight ? '#F4E8C1' : '#6A3E2A');
     ctx.font = opts.font || '600 10.5px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -464,33 +424,18 @@ function drawThemeIcon(ctx, cx, cy, size, isNight) {
 
 function drawLuggageTag(ctx, x, y, w, h, topText, bottomText, isNight) {
   ctx.save();
-  ctx.beginPath();
-  ctx.moveTo(x + 12, y);
-  ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x + 12, y + h);
-  ctx.lineTo(x, y + h / 2);
-  ctx.closePath();
-  ctx.fillStyle = isNight ? 'rgba(206, 134, 96, 0.32)' : 'rgba(216, 152, 118, 0.45)';
+  roundRectPath(ctx, x, y, w, h, Math.min(14, h / 2));
+  ctx.fillStyle = isNight ? 'rgba(255, 250, 238, 0.10)' : 'rgba(92, 76, 58, 0.075)';
   ctx.fill();
-  ctx.strokeStyle = isNight ? 'rgba(244, 232, 193, 0.45)' : 'rgba(130, 86, 62, 0.65)';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
 
-  // Eyelet hole
-  ctx.beginPath();
-  ctx.arc(x + 11, y + h / 2, 3, 0, Math.PI * 2);
-  ctx.fillStyle = isNight ? '#1B2432' : '#FAF6EE';
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = isNight ? '#F4E8C1' : '#5A3A28';
+  ctx.fillStyle = isNight ? 'rgba(244, 232, 193, 0.72)' : '#8A7E72';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = '10px sans-serif';
-  ctx.fillText(topText, x + w * 0.58, y + h * 0.33);
-  ctx.font = '600 13px sans-serif';
-  ctx.fillText(bottomText, x + w * 0.58, y + h * 0.7);
+  ctx.font = '10px "PingFang SC", sans-serif';
+  ctx.fillText(topText, x + w * 0.5, y + h * 0.32);
+  ctx.fillStyle = isNight ? '#F4E8C1' : '#4A3F35';
+  ctx.font = '600 13.5px "PingFang SC", sans-serif';
+  ctx.fillText(bottomText, x + w * 0.5, y + h * 0.70);
   ctx.restore();
 }
 
@@ -644,18 +589,9 @@ function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
   ctx.rotate(angle);
   ctx.scale(scale, scale);
 
-  roundRectPath(ctx, -dieSize / 2, -dieSize / 2, dieSize, dieSize, 13);
+  roundRectPath(ctx, -dieSize / 2, -dieSize / 2, dieSize, dieSize, 14);
   ctx.fillStyle = cardFill;
   ctx.fill();
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 2.6;
-  ctx.stroke();
-
-  // Inner highlight rim
-  roundRectPath(ctx, -dieSize / 2 + 3, -dieSize / 2 + 3, dieSize - 6, dieSize - 6, 10);
-  ctx.strokeStyle = isNight ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.75)';
-  ctx.lineWidth = 1.2;
-  ctx.stroke();
 
   drawDiePips(ctx, 0, 0, dieSize - 10, shownValue, accent);
   ctx.restore();
@@ -667,9 +603,8 @@ function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
   drawPill(ctx, cx - 64, cy + 48, 128, 28, label, {
     isNight,
     radius: 14,
+    shadow: true,
     fill: isNight ? 'rgba(26, 35, 48, 0.92)' : 'rgba(251, 247, 239, 0.94)',
-    stroke: accent,
-    lineWidth: 1.4,
     textColor: isNight ? '#F4E8C1' : '#4A4036',
     font: '600 13px "PingFang SC", sans-serif'
   });

@@ -80,6 +80,9 @@ function createRealWsMockWxEnv(opts = {}) {
   const createdButtons = [];
   const activeWsList = [];
   const keyboardCalls = [];
+  const vibrateCalls = [];
+  const modalCalls = [];
+  const audioPlayLog = [];
   const loginDelayMs = opts.loginDelayMs != null ? opts.loginDelayMs : 5;
   const loginCode = opts.loginCode || ('wx_code_' + Math.random().toString(36).slice(2, 8));
   const launchQuery = opts.launchQuery || {};
@@ -96,6 +99,9 @@ function createRealWsMockWxEnv(opts = {}) {
     createdButtons,
     activeWsList,
     keyboardCalls,
+    vibrateCalls,
+    modalCalls,
+    audioPlayLog,
     triggerHide() { if (hideCb) hideCb(); },
     triggerShow(showOpts) { if (showCb) showCb(showOpts || { query: {} }); },
     confirmKeyboard(value) {
@@ -130,7 +136,22 @@ function createRealWsMockWxEnv(opts = {}) {
     createWebAudioContext() {
       return null;
     },
-    vibrateShort() {},
+    createInnerAudioContext() {
+      const inst = {
+        src: '',
+        loop: false,
+        volume: 1,
+        onError() {},
+        stop() {},
+        pause() {},
+        destroy() {},
+        play() {
+          audioPlayLog.push({ src: this.src, ts: Date.now() });
+        }
+      };
+      return inst;
+    },
+    vibrateShort(vOpts) { vibrateCalls.push(vOpts || {}); },
     onHide(cb) { hideCb = cb; },
     offHide() { hideCb = null; },
     onShow(cb) { showCb = cb; },
@@ -175,7 +196,9 @@ function createRealWsMockWxEnv(opts = {}) {
     onKeyboardComplete(cb) { keyboardCompleteCb = cb; },
     offKeyboardComplete(cb) { if (keyboardCompleteCb === cb) keyboardCompleteCb = null; },
     showToast() {},
-    showModal() {},
+    showModal(mOpts = {}) {
+      modalCalls.push(mOpts);
+    },
     connectSocket({ url }) {
       const ws = new WebSocket(url);
       activeWsList.push(ws);
@@ -291,6 +314,25 @@ test('Multiplayer E2E: host + friend join via share card before wx.login, sync r
   const roomCode = hostApp.getDebugState().roomData.code;
   assert.equal(hostApp.getDebugState().roomData.seats[0].name, '林星河');
 
+  // 2b. Verify room waiting state & primary button linkage when playerCount < 2
+  hostTexts.length = 0;
+  hostApp.renderFrame(Date.now());
+  assert.ok(hostTexts.includes('等待好友加入 (1/4)'), 'Primary button should show 等待好友加入 (1/4) when alone');
+  tapRegionById(hostApp, 'room_start');
+  assert.equal(hostApp.getDebugState().screen, 'home', 'Should not start match with < 2 players');
+  assert.equal(hostApp.getDebugState().toast && hostApp.getDebugState().toast.text, '先邀请一位好友加入吧');
+
+  // Click empty seat 2 (index 1) -> marks invitedSeats[1], renders waiting state; click bottom share -> marks seat 3 (index 2)
+  tapRegionById(hostApp, 'room_invite_1');
+  assert.equal(hostApp.getDebugState().invitedSeats[1], true);
+  hostTexts.length = 0;
+  hostApp.renderFrame(Date.now());
+  assert.ok(hostTexts.includes('已发邀请'), 'Invited empty seat should display 已发邀请');
+
+  tapRegionById(hostApp, 'room_share');
+  assert.equal(hostApp.getDebugState().invitedSeats[2], true, 'Bottom share should mark next unmarked empty seat');
+  const vibBeforeJoin = hostWx.vibrateCalls.length;
+
   // 3. Friend cold-launches via share card BEFORE wx.login finishes (delayed login simulates race condition!)
   friendWx = createRealWsMockWxEnv({
     loginCode: 'friend_code_002',
@@ -326,6 +368,34 @@ test('Multiplayer E2E: host + friend join via share card before wx.login, sync r
     const hSeats = hostApp.getDebugState().roomData && hostApp.getDebugState().roomData.seats;
     return Boolean(hSeats && hSeats[1] && hSeats[1].name === '苏月白');
   }, 3000, 'friend real nickname synced to host');
+
+  // Verify seat 2 waiting state cleared, medium haptic + Mi->Sol audio + toast + bounce anim triggered ONCE on host, and no duplicate re-trigger on repeat sync!
+  assert.equal(Boolean(hostApp.getDebugState().invitedSeats[1]), false, 'Seat 2 waiting state must clear after friend joins');
+  assert.ok(hostApp.getDebugState().roomJoinAnims[1] > 0, 'Seat 2 should have join bounce animation timestamp');
+  assert.ok(hostWx.vibrateCalls.length > vibBeforeJoin, 'Host should receive medium haptic alert when friend joins');
+  assert.equal(hostWx.vibrateCalls[hostWx.vibrateCalls.length - 1].type, 'medium');
+  assert.ok(
+    hostApp.getDebugState().toast && String(hostApp.getDebugState().toast.text).includes('加入了房间，可以开始对战了'),
+    'Host should see friendly join toast'
+  );
+  await new Promise((r) => setTimeout(r, 130));
+  const chimeNotes = hostWx.audioPlayLog.filter((a) => a.src.includes('pentatonic_3') || a.src.includes('pentatonic_4'));
+  assert.ok(chimeNotes.some((a) => a.src.includes('pentatonic_3')), 'Should play Mi (pentatonic_3)');
+  assert.ok(chimeNotes.some((a) => a.src.includes('pentatonic_4')), 'Should play Sol (pentatonic_4) after 90ms');
+
+  // Repeat room sync should NOT re-trigger vibration or chime
+  const vibCountAfterJoin = hostWx.vibrateCalls.length;
+  hostApp.roomSocket.ensureConnected(hostApp.getDebugState().nickname);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(hostWx.vibrateCalls.length, vibCountAfterJoin, 'Repeat sync must not re-trigger haptic alert');
+
+  hostTexts.length = 0;
+  hostApp.renderFrame(Date.now());
+  assert.ok(hostTexts.includes('开始联机对战 (2/4)'), 'Host primary button should show 开始联机对战 (2/4)');
+
+  friendTexts.length = 0;
+  friendApp.renderFrame(Date.now());
+  assert.ok(friendTexts.includes('等待房主开始 (2/4)'), 'Friend primary button should show 等待房主开始 (2/4)');
 
   // 5. Host starts the match -> both enter game with real nicknames and NO removed items
   tapRegionById(hostApp, 'room_start');
@@ -459,4 +529,95 @@ test('Android bottom safe area lifts the central roll orb and label at least 28p
   assert.ok(layout2.safeBottom >= 16, 'Android fallback safeBottom should protect against full-height nav bar overlap');
   assert.ok(layout2.orbLabelY + 6 <= 851 - 44, 'Roll label should still clear Android 3-button nav bar');
   app2.destroy();
+});
+
+test('Waiting room keep-alive across onHide/onShow, exit confirm modal after invite, expired room recovery, and 15-min waiting TTL', async (t) => {
+  const { RoomManager } = require('../room-core.js');
+  // 1. Verify 15-min waiting room TTL in RoomManager (survives host disconnect for 14 min, pruned at 15 min)
+  let fakeNow = 1_000_000;
+  const rm = new RoomManager({ engine: Engine, nowFn: () => fakeNow });
+  const created = rm.createRoom({ clientId: 'host_ttl', name: '房主', maxPlayers: 4 });
+  assert.equal(created.ok, true);
+  const ttlCode = created.room.code;
+  rm.markDisconnected({ clientId: 'host_ttl', now: fakeNow + 1000 });
+  fakeNow += 14 * 60 * 1000;
+  assert.equal(rm.pruneIdleRooms(fakeNow).length, 0, 'Waiting room must remain alive at 14 minutes');
+  assert.ok(rm.rooms.has(ttlCode));
+  fakeNow += 2 * 60 * 1000;
+  assert.deepEqual(rm.pruneIdleRooms(fakeNow), [ttlCode], 'Waiting room should prune after 15 minutes idle');
+
+  // 2. Real WS server: host backgrounds & reconnects without losing room, exit confirm modal, expired room UI
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-wx-keepalive-'));
+  const tmpLb = path.join(tmpDir, 'daily-lb.json');
+  const appSrv = createAppServer({ leaderboardFile: tmpLb });
+  await new Promise((res) => appSrv.server.listen(0, '127.0.0.1', res));
+  const { port } = appSrv.server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  const hostWx = createRealWsMockWxEnv({ loginCode: 'keepalive_host' });
+  const hostTexts = [];
+  const hostApp = createWeChatApp({
+    wxEnv: hostWx,
+    canvas: createMockCanvas(hostTexts),
+    config: { API_BASE_URL: baseUrl, ENABLE_WX_LOGIN: true, getApiBaseUrl: () => baseUrl }
+  });
+
+  const guestWx = createRealWsMockWxEnv({ loginCode: 'expired_guest' });
+  const guestTexts = [];
+  const guestApp = createWeChatApp({
+    wxEnv: guestWx,
+    canvas: createMockCanvas(guestTexts),
+    config: { API_BASE_URL: baseUrl, ENABLE_WX_LOGIN: true, getApiBaseUrl: () => baseUrl }
+  });
+
+  t.after(async () => {
+    hostApp.destroy();
+    guestApp.destroy();
+    await appSrv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await hostApp.boot();
+  tapRegionById(hostApp, 'home_room');
+  await waitFor(() => Boolean(hostApp.getDebugState().roomData && hostApp.getDebugState().roomData.code), 3000, 'host created room');
+  const origCode = hostApp.getDebugState().roomData.code;
+
+  // Mark invite on seat 2 -> background (onHide) + drop socket -> foreground (onShow)
+  tapRegionById(hostApp, 'room_invite_1');
+  assert.equal(hostApp.getDebugState().invitedSeats[1], true);
+
+  hostWx.triggerHide();
+  hostWx.forceDropSockets();
+  await waitFor(() => !hostApp.roomSocket.isConnected(), 2000, 'socket dropped in background');
+  assert.equal(hostApp.getDebugState().roomCode, origCode, 'onHide must NEVER clear or change roomCode');
+  assert.equal(hostApp.getDebugState().modal, 'room', 'onHide must NEVER exit room modal');
+
+  hostWx.triggerShow({});
+  await waitFor(() => hostApp.roomSocket.isConnected() && hostApp.getDebugState().roomData && hostApp.getDebugState().roomData.code === origCode, 3000, 'reconnected to original room onShow');
+
+  // Tap back button after invite -> must show confirm modal, cancel keeps room, confirm exits
+  const prevModals = hostWx.modalCalls.length;
+  tapRegionById(hostApp, 'room_close');
+  assert.equal(hostWx.modalCalls.length, prevModals + 1, 'Tapping back after invite must trigger confirm modal');
+  assert.ok(String(hostWx.modalCalls[hostWx.modalCalls.length - 1].content).includes('邀请会失效'));
+  assert.equal(hostApp.getDebugState().modal, 'room', 'Room remains open before confirm');
+  hostWx.modalCalls[hostWx.modalCalls.length - 1].success({ confirm: false });
+  assert.equal(hostApp.getDebugState().modal, 'room', 'Canceling modal keeps room open');
+
+  tapRegionById(hostApp, 'room_close');
+  hostWx.modalCalls[hostWx.modalCalls.length - 1].success({ confirm: true });
+  assert.equal(hostApp.getDebugState().modal, null, 'Confirming modal closes room');
+  assert.equal(Object.keys(hostApp.getDebugState().invitedSeats).length, 0);
+
+  // Guest opens expired/nonexistent room -> friendly expired card + Create New Room CTA
+  await guestApp.boot();
+  guestApp.openRoomModal('9999');
+  await waitFor(() => Boolean(guestApp.getDebugState().roomExpired), 3000, 'expired room state shown');
+  guestTexts.length = 0;
+  guestApp.renderFrame(Date.now());
+  assert.ok(guestTexts.includes('该星图房间已过期或已关闭'), 'Friendly expired text should be rendered');
+  assert.ok(guestTexts.includes('创建新房间'), 'Create new room CTA should be rendered');
+
+  tapRegionById(guestApp, 'room_expired_create');
+  await waitFor(() => !guestApp.getDebugState().roomExpired && Boolean(guestApp.getDebugState().roomData && guestApp.getDebugState().roomData.code), 3000, 'guest created fresh room from expired prompt');
 });
