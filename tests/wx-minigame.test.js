@@ -270,7 +270,7 @@ test('POST /api/wx/login provides deterministic dev fallback identity and profil
   assert.equal(d2.user.nickname, '小胖星一号');
 });
 
-test('Headless wx-minigame runs full tutorial -> streak -> hint/rewind -> onHide snapshot -> leaderboard & openDataContext -> collection -> 5:4 share card', async (t) => {
+test('Headless wx-minigame runs full tutorial -> streak (without removed items) -> onHide snapshot -> leaderboard & openDataContext -> collection -> 5:4 share card', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-wx-e2e-'));
   const tmpLb = path.join(tmpDir, 'daily-lb.json');
   const appSrv = createAppServer({ leaderboardFile: tmpLb });
@@ -323,34 +323,24 @@ test('Headless wx-minigame runs full tutorial -> streak -> hint/rewind -> onHide
 
   await waitFor(() => app.getDebugState().mode === 'streak' && app.getDebugState().stageNum === 1 && Boolean(app.getDebugState().runId), 3000, 'streak stage 1 active');
 
-  // 3. Roll die, trigger Hint rewarded ad, draw recommended edge, trigger Rewind rewarded ad, then onHide snapshot
+  // 3. Roll die, verify all 4 removed item buttons are absent, draw valid edge, then onHide snapshot
   tapRegionById(app, 'game_orb');
   await waitFor(() => {
     const es = app.getDebugState().engineState;
     return es && es.turn === 1 && es.phase === 'draw' && es.stepsLeft >= 1;
   }, 2000, 'player draw phase');
 
-  tapRegionById(app, 'game_hint');
-  await waitFor(() => {
-    const d = app.getDebugState();
-    return d.hintsLeft === 1 && Boolean(d.hintEdge);
-  }, 2000, 'hint rewarded');
+  const activeRegionIds = new Set(app.getHitRegions().map((r) => r.id));
+  for (const removedId of ['game_hint', 'game_rewind', 'game_reroll', 'game_bank']) {
+    assert.equal(activeRegionIds.has(removedId), false, `Removed item "${removedId}" must not be rendered or clickable`);
+  }
 
-  const hint = app.getDebugState().hintEdge;
-  app.tapBoardStar(hint.a);
-  app.tapBoardStar(hint.b);
+  const Engine = require('../engine.js');
+  const bestMove = Engine.chooseBestMove(app.getDebugState().engineState, 1.0);
+  assert.ok(bestMove && Number.isInteger(bestMove.a) && Number.isInteger(bestMove.b), 'valid opening move exists');
+  app.tapBoardStar(bestMove.a);
+  app.tapBoardStar(bestMove.b);
   await waitFor(() => app.getDebugState().engineState.edges.length === 1, 2000, 'edge drawn');
-
-  tapRegionById(app, 'game_rewind');
-  await waitFor(() => {
-    const es = app.getDebugState().engineState;
-    return es && es.rewindsUsed === 1 && es.edges.length === 0;
-  }, 2000, 'rewind executed');
-
-  // Redraw edge before onHide so snapshot has real actions to persist
-  app.tapBoardStar(hint.a);
-  app.tapBoardStar(hint.b);
-  await waitFor(() => app.getDebugState().engineState.edges.length === 1, 2000, 'edge redrawn');
   mockWx.triggerHide();
 
   await waitFor(async () => {

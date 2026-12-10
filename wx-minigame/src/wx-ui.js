@@ -595,7 +595,8 @@ function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
   const totalMs = rollMs + settleMs + holdMs;
   if (elapsed < 0 || elapsed > totalMs) return;
 
-  const isPlayer = anim.seat === 1;
+  const isPlayer = anim.isMe !== undefined ? Boolean(anim.isMe) : (anim.seat === 1);
+  const rollerName = anim.rollerName || (isPlayer ? '你' : 'AI');
   const accent = isPlayer
     ? (isNight ? '#F4E8C1' : '#C78A3B')
     : (isNight ? '#9CC4E4' : '#5E86A6');
@@ -661,8 +662,8 @@ function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
 
   // Label pill once settled (or rolling)
   const label = elapsed < rollMs
-    ? (isPlayer ? '掷骰中…' : 'AI 掷骰中…')
-    : (isPlayer ? `你掷出 ${anim.value} 点` : `AI 掷出 ${anim.value} 点`);
+    ? (isPlayer ? '掷骰中…' : `${rollerName} 掷骰中…`)
+    : (isPlayer ? `你掷出 ${anim.value} 点` : `${rollerName} 掷出 ${anim.value} 点`);
   drawPill(ctx, cx - 64, cy + 48, 128, 28, label, {
     isNight,
     radius: 14,

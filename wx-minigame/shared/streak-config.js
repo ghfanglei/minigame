@@ -38,44 +38,108 @@
 
   const AI_DIFFICULTY_TIERS = {
     GLIMMER: {
+      tier: 1,
       key: 'glimmer',
       name: '微光',
+      rivalId: 'sleepy_owl',
       thinkDelayMs: 620,
       searchDepth: 1,
-      aiLevel: 0.45,
-      randomFlawRate: 0,
+      aiLevel: 0.65,
+      randomFlawRate: 0.15,
       mechanismCount: 0,
-      starCount: 8
+      starCount: 8,
+      aiProfile: {
+        tier: 1,
+        beamWidth: 0,
+        minimaxWidth: 0,
+        useBridgeLookahead: true,
+        bridgeWeight: 5.2,
+        useEndgamePressure: false,
+        minimaxWeight: 0,
+        feedPenaltyWeight: 14.0,
+        assimWeight: 1.2,
+        blockWeight: 0.85,
+        flawRate: 0.15,
+        tieEpsilon: 0.6
+      }
     },
     STARLIGHT: {
+      tier: 2,
       key: 'starlight',
       name: '星芒',
-      thinkDelayMs: 500,
+      rivalId: 'lost_fox',
+      thinkDelayMs: 520,
       searchDepth: 1,
-      aiLevel: 0.78,
-      randomFlawRate: 0,
+      aiLevel: 0.82,
+      randomFlawRate: 0.0,
       mechanismCount: 1,
-      starCount: 10
+      starCount: 10,
+      aiProfile: {
+        tier: 2,
+        beamWidth: 0,
+        minimaxWidth: 0,
+        useBridgeLookahead: true,
+        bridgeWeight: 6.5,
+        useEndgamePressure: false,
+        minimaxWeight: 0,
+        feedPenaltyWeight: 16.0,
+        assimWeight: 1.25,
+        blockWeight: 1.3,
+        flawRate: 0.0,
+        tieEpsilon: 0.35
+      }
     },
     STAR: {
+      tier: 3,
       key: 'star',
       name: '恒星',
-      thinkDelayMs: 420,
+      rivalId: 'lighthouse_keeper',
+      thinkDelayMs: 440,
       searchDepth: 2,
-      aiLevel: 0.92,
-      randomFlawRate: 0,
+      aiLevel: 0.93,
+      randomFlawRate: 0.0,
       mechanismCount: 2,
-      starCount: 13
+      starCount: 13,
+      aiProfile: {
+        tier: 3,
+        beamWidth: 10,
+        minimaxWidth: 0,
+        useBridgeLookahead: true,
+        bridgeWeight: 7.5,
+        useEndgamePressure: true,
+        minimaxWeight: 0,
+        feedPenaltyWeight: 17.0,
+        assimWeight: 1.3,
+        blockWeight: 1.4,
+        flawRate: 0.0,
+        tieEpsilon: 0.25
+      }
     },
     NEBULA: {
+      tier: 4,
       key: 'nebula',
       name: '星云',
-      thinkDelayMs: 350,
+      rivalId: 'cloud_weaver_cat',
+      thinkDelayMs: 380,
       searchDepth: 3,
       aiLevel: 1.0,
       randomFlawRate: 0.0,
       mechanismCount: 2,
-      starCount: 15
+      starCount: 15,
+      aiProfile: {
+        tier: 4,
+        beamWidth: 12,
+        minimaxWidth: 10,
+        useBridgeLookahead: true,
+        bridgeWeight: 8.0,
+        useEndgamePressure: true,
+        minimaxWeight: 0.95,
+        feedPenaltyWeight: 18.5,
+        assimWeight: 1.4,
+        blockWeight: 1.55,
+        flawRate: 0.0,
+        tieEpsilon: 0.15
+      }
     }
   };
 
@@ -278,12 +342,15 @@
 
     return {
       stage: stage,
+      aiTier: tier.tier,
+      rivalId: tier.rivalId,
       key: tier.key,
       name: tier.name,
       thinkDelayMs: tier.thinkDelayMs,
       searchDepth: tier.searchDepth,
       aiLevel: tier.aiLevel,
       randomFlawRate: tier.randomFlawRate,
+      aiProfile: Object.assign({}, tier.aiProfile),
       mechanismCount: mechanisms.length,
       starCount: starCount,
       mechanisms: mechanisms,

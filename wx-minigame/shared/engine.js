@@ -64,12 +64,14 @@
       return globalThis.ThirdStarStreakConfig.getStageProfile(stageNum, seed);
     }
     const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
+    const aiTier = stage <= 2 ? 1 : stage <= 4 ? 2 : stage <= 7 ? 3 : 4;
     return {
       stage,
+      aiTier,
       key: stage <= 2 ? 'glimmer' : stage <= 4 ? 'starlight' : stage <= 7 ? 'star' : 'nebula',
       name: stage <= 2 ? '微光' : stage <= 4 ? '星芒' : stage <= 7 ? '恒星' : '星云',
-      aiLevel: stage <= 2 ? 0.08 : stage <= 4 ? 0.68 : stage <= 7 ? 0.92 : 1.0,
-      randomFlawRate: stage <= 2 ? 0.88 : stage <= 4 ? 0.16 : stage <= 7 ? 0.02 : 0.0,
+      aiLevel: stage <= 2 ? 0.65 : stage <= 4 ? 0.82 : stage <= 7 ? 0.93 : 1.0,
+      randomFlawRate: stage <= 2 ? 0.15 : 0.0,
       searchDepth: stage <= 4 ? 1 : stage <= 7 ? 2 : 3,
       starCount: stage === 1 ? 8 : stage === 2 ? 9 : stage === 3 ? 10 : stage === 4 ? 11 : stage <= 7 ? 13 : 15,
       mechanisms: [],
@@ -673,6 +675,8 @@
         allowReroll: profile.allowReroll,
         allowBank: profile.allowBank,
         nebulaBonus: profile.nebulaBonus || 0,
+        aiTier: profile.aiTier || (stageNum <= 2 ? 1 : stageNum <= 4 ? 2 : stageNum <= 7 ? 3 : 4),
+        aiProfile: profile.aiProfile ? Object.assign({}, profile.aiProfile) : null,
         aiLevel: profile.aiLevel,
         randomFlawRate: profile.randomFlawRate,
         searchDepth: profile.searchDepth,
@@ -1718,20 +1722,220 @@
     return { ok: false, error: 'unknown_action_type', events: [] };
   }
 
-  // --- Adaptive AI Heuristic ---
-  function chooseBestMove(state, skill) {
-    if (!state || state.phase === 'ended') return null;
-    const moves = getAllValidMoves(state);
-    if (moves.length === 0) return null;
+  // --- Adaptive 4-Tier AI Decision Engine (< 30ms budget) ---
+  function shareEdgeFast(t1, t2) {
+    let c = 0;
+    const a2 = t2.a, b2 = t2.b, c2 = t2.c;
+    if (t1.a === a2 || t1.a === b2 || t1.a === c2) c++;
+    if (t1.b === a2 || t1.b === b2 || t1.b === c2) c++;
+    if (t1.c === a2 || t1.c === b2 || t1.c === c2) c++;
+    return c === 2;
+  }
+
+  function findNewTrianglesFast(stars, adj, n, u, v) {
+    const res = [];
+    const A = stars[u];
+    const B = stars[v];
+    const rowU = u * n;
+    const rowV = v * n;
+
+    for (let k = 0; k < n; k++) {
+      if (k === u || k === v) continue;
+      if (!adj[rowU + k] || !adj[rowV + k]) continue;
+      const C = stars[k];
+      let hasInside = false;
+      for (let m = 0; m < n; m++) {
+        if (m === u || m === v || m === k) continue;
+        if (pointInTri(stars[m], A, B, C)) {
+          hasInside = true;
+          break;
+        }
+      }
+      if (hasInside) continue;
+
+      const hasGold = Boolean(A.golden || B.golden || C.golden);
+      const hasVoid = Boolean(A.void || B.void || C.void);
+      const hasTwin = Boolean((A.twin && !A.twinUsed) || (B.twin && !B.twinUsed) || (C.twin && !C.twinUsed));
+      let pulsarCount = 0;
+      if (A.pulsar && !A.pulsarUsed) pulsarCount++;
+      if (B.pulsar && !B.pulsarUsed) pulsarCount++;
+      if (C.pulsar && !C.pulsarUsed) pulsarCount++;
+
+      res.push({
+        a: u,
+        b: v,
+        c: k,
+        points: hasGold ? 2 : 1,
+        hasGold,
+        hasVoid,
+        hasTwin,
+        pulsarCount
+      });
+    }
+    return res;
+  }
+
+  function evalAssimilationFast(triangles, newTris, actingSeat, threshold) {
+    if (!newTris || newTris.length === 0 || !triangles || triangles.length === 0) {
+      return { swing: 0, flippedCount: 0, nearSetup: 0 };
+    }
+    let swing = 0;
+    let flippedCount = 0;
+    let nearSetup = 0;
+    for (let i = 0; i < triangles.length; i++) {
+      const opp = triangles[i];
+      if (opp.owner === actingSeat) continue;
+      let adjNew = 0;
+      for (let j = 0; j < newTris.length; j++) {
+        if (shareEdgeFast(opp, newTris[j])) adjNew++;
+      }
+      if (adjNew === 0) continue;
+      let adjOld = 0;
+      for (let j = 0; j < triangles.length; j++) {
+        if (triangles[j].owner === actingSeat && shareEdgeFast(opp, triangles[j])) adjOld++;
+      }
+      if (adjOld + adjNew >= threshold) {
+        swing += opp.points * 2;
+        flippedCount++;
+      } else if (threshold >= 2 && adjOld === 0 && adjNew === 1) {
+        nearSetup += opp.points;
+      }
+    }
+    return { swing, flippedCount, nearSetup };
+  }
+
+  function buildNextTrianglesFast(triangles, newTris, actingSeat, threshold) {
+    if (!newTris || newTris.length === 0) return triangles;
+    const next = new Array(triangles.length + newTris.length);
+    for (let i = 0; i < triangles.length; i++) next[i] = triangles[i];
+    for (let j = 0; j < newTris.length; j++) {
+      const nt = newTris[j];
+      next[triangles.length + j] = { a: nt.a, b: nt.b, c: nt.c, owner: actingSeat, points: nt.points };
+    }
+    for (let i = 0; i < triangles.length; i++) {
+      const opp = next[i];
+      if (opp.owner === actingSeat) continue;
+      let adjMine = 0;
+      for (let j = 0; j < next.length; j++) {
+        if (next[j].owner === actingSeat && shareEdgeFast(opp, next[j])) adjMine++;
+      }
+      if (adjMine >= threshold) {
+        next[i] = { a: opp.a, b: opp.b, c: opp.c, owner: actingSeat, points: opp.points };
+      }
+    }
+    return next;
+  }
+
+  function filterMovesAfterEdge(stars, moves, u, v) {
+    const A = stars[u];
+    const B = stars[v];
+    const out = [];
+    for (let i = 0; i < moves.length; i++) {
+      const m = moves[i];
+      const a = m[0], b = m[1];
+      if (a === u && b === v) continue;
+      if (a !== u && a !== v && b !== u && b !== v) {
+        if (segIntersect(A, B, stars[a], stars[b])) continue;
+      }
+      out.push(m);
+    }
+    return out;
+  }
+
+  function resolveAiProfile(state, skill) {
+    const isExplicitSkill = typeof skill === 'number' && !Number.isNaN(skill);
+    if (!isExplicitSkill && state.config && state.config.aiProfile) {
+      return state.config.aiProfile;
+    }
 
     let effectiveSkill = skill;
-    if (typeof effectiveSkill !== 'number' || Number.isNaN(effectiveSkill)) {
+    if (!isExplicitSkill) {
       const seatInfo = Array.isArray(state.seats) ? state.seats.find(s => s && s.seat === state.turn) : null;
       effectiveSkill = seatInfo && typeof seatInfo.aiLevel === 'number' && seatInfo.aiLevel > 0
         ? seatInfo.aiLevel
         : (state.config && typeof state.config.aiLevel === 'number' ? state.config.aiLevel : 0.8);
     }
     effectiveSkill = Math.max(0, Math.min(1, effectiveSkill));
+
+    const cfgTier = (!isExplicitSkill && state.config && typeof state.config.aiTier === 'number')
+      ? state.config.aiTier
+      : 0;
+
+    if (cfgTier === 4 || effectiveSkill >= 0.96) {
+      return {
+        tier: 4, beamWidth: 10, minimaxWidth: 8, useBridgeLookahead: true, useEndgamePressure: true,
+        minimaxWeight: 0.95, feedPenaltyWeight: 18.0, assimWeight: 1.35, blockWeight: 1.5, flawRate: 0.0, tieEpsilon: 0.2
+      };
+    }
+    if (cfgTier === 3 || effectiveSkill >= 0.86) {
+      return {
+        tier: 3, beamWidth: 8, minimaxWidth: 0, useBridgeLookahead: true, useEndgamePressure: true,
+        minimaxWeight: 0, feedPenaltyWeight: 16.0, assimWeight: 1.25, blockWeight: 1.35, flawRate: 0.0, tieEpsilon: 0.3
+      };
+    }
+    if (cfgTier === 2 || effectiveSkill >= 0.72) {
+      return {
+        tier: 2, beamWidth: 0, minimaxWidth: 0, useBridgeLookahead: true, useEndgamePressure: false,
+        minimaxWeight: 0, feedPenaltyWeight: 14.5, assimWeight: 1.15, blockWeight: 1.1, flawRate: 0.0, tieEpsilon: 0.45
+      };
+    }
+    if (cfgTier === 1 || effectiveSkill >= 0.45) {
+      return {
+        tier: 1, beamWidth: 0, minimaxWidth: 0, useBridgeLookahead: false, useEndgamePressure: false,
+        minimaxWeight: 0, feedPenaltyWeight: 9.5, assimWeight: 1.0, blockWeight: 0.45, flawRate: 0.15, tieEpsilon: 0.75
+      };
+    }
+    return {
+      tier: 0, beamWidth: 0, minimaxWidth: 0, useBridgeLookahead: false, useEndgamePressure: false,
+      minimaxWeight: 0, feedPenaltyWeight: 3.0 * effectiveSkill, assimWeight: 0.5, blockWeight: 0.1,
+      flawRate: Math.max(0, 0.5 - effectiveSkill), tieEpsilon: 2.5
+    };
+  }
+
+  function evalOpponentBestReply(stars, adj, validMoves, triangles, oppSeat, threshold, n) {
+    let best1 = 0;
+    let best2 = 0;
+    for (let i = 0; i < validMoves.length; i++) {
+      const u = validMoves[i][0];
+      const v = validMoves[i][1];
+      const tris = findNewTrianglesFast(stars, adj, n, u, v);
+      if (tris.length === 0) continue;
+
+      let pts = 0;
+      let hasVoid = false;
+      let bonusSteps = 0;
+      for (let t = 0; t < tris.length; t++) {
+        pts += tris[t].points;
+        if (tris[t].hasVoid) hasVoid = true;
+        bonusSteps += tris[t].pulsarCount;
+      }
+      const comboBonus = tris.length >= 2 ? (tris.length - 1) : 0;
+      const assim = evalAssimilationFast(triangles, tris, oppSeat, threshold);
+      const val = pts + comboBonus + assim.swing + (hasVoid ? 1.8 : 0) + (bonusSteps > 0 ? 1.4 : 0);
+
+      if (val > best1) {
+        best2 = best1;
+        best1 = val;
+      } else if (val > best2) {
+        best2 = val;
+      }
+    }
+    return best1 + 0.35 * best2;
+  }
+
+  function chooseBestMove(state, skill) {
+    if (!state || state.phase === 'ended') return null;
+    const moves = getAllValidMoves(state);
+    if (moves.length === 0) return null;
+
+    const profile = resolveAiProfile(state, skill);
+    const stars = state.stars;
+    const n = stars.length;
+    const seat = state.turn;
+    const oppSeat = seat === 1 ? 2 : 1;
+    const threshold = (state.config && typeof state.config.assimilateThreshold === 'number')
+      ? state.config.assimilateThreshold
+      : 2;
 
     const aiSeed = (
       state.seed ^
@@ -1741,99 +1945,399 @@
     ) >>> 0;
     const rng = mulberry32(aiSeed);
 
-    const isExplicitSkill = typeof skill === 'number' && !Number.isNaN(skill);
-    const flawRate = (!isExplicitSkill && state.config && typeof state.config.randomFlawRate === 'number')
-      ? state.config.randomFlawRate
-      : 0;
+    if (moves.length === 1) {
+      return { type: 'edge', a: moves[0][0], b: moves[0][1] };
+    }
 
-    if (!isExplicitSkill && flawRate > 0 && rng() < flawRate) {
-      const scoring = moves.filter(([u, v]) => findNewTriangles(state, u, v).length > 0);
-      if (scoring.length === 0) {
-        const pick = moves[Math.floor(rng() * moves.length)];
-        return { type: 'edge', a: pick[0], b: pick[1] };
+    // Build fast O(1) adjacency and current valid-move matrices
+    const adj = new Uint8Array(n * n);
+    for (let i = 0; i < state.edges.length; i++) {
+      const e = state.edges[i];
+      adj[e.a * n + e.b] = 1;
+      adj[e.b * n + e.a] = 1;
+    }
+    const validMat = new Uint8Array(n * n);
+    for (let i = 0; i < moves.length; i++) {
+      const u = moves[i][0], v = moves[i][1];
+      validMat[u * n + v] = 1;
+      validMat[v * n + u] = 1;
+    }
+
+    // Precompute opponent immediate/assimilation threat edges for blocking & interception
+    const oppThreats = [];
+    const oppThreatByIdx = new Float64Array(moves.length);
+    if (profile.blockWeight > 0) {
+      for (let i = 0; i < moves.length; i++) {
+        const u = moves[i][0], v = moves[i][1];
+        const oTris = findNewTrianglesFast(stars, adj, n, u, v);
+        if (oTris.length === 0) continue;
+        let pts = 0;
+        let hasVoid = false;
+        let pulsarCnt = 0;
+        for (let t = 0; t < oTris.length; t++) {
+          pts += oTris[t].points;
+          if (oTris[t].hasVoid) hasVoid = true;
+          pulsarCnt += oTris[t].pulsarCount;
+        }
+        const oAssim = evalAssimilationFast(state.triangles, oTris, oppSeat, threshold);
+        const threatVal = pts + (oTris.length >= 2 ? (oTris.length - 1) : 0) + oAssim.swing + (hasVoid ? 1.5 : 0) + (pulsarCnt > 0 ? 1.2 : 0);
+        oppThreatByIdx[i] = threatVal;
+        if (threatVal >= 1.5) {
+          oppThreats.push({ u, v, val: threatVal });
+        }
+      }
+      if (oppThreats.length > 8) {
+        oppThreats.sort((a, b) => b.val - a.val);
+        oppThreats.length = 8;
       }
     }
 
-    const searchDepth = state.config && typeof state.config.searchDepth === 'number'
-      ? state.config.searchDepth
-      : (effectiveSkill >= 0.85 ? 2 : 1);
-    const shareEdge = (t1, t2) => {
-      const s1 = [t1.a, t1.b, t1.c];
-      const s2 = [t2.a, t2.b, t2.c];
-      let c = 0;
-      for (const ver of s1) if (s2.includes(ver)) c++;
-      return c === 2;
-    };
-
-    let best = moves[0];
-    let bestSc = -Infinity;
-
-    const gainWeight = effectiveSkill <= 0.15 ? 2.0 : (effectiveSkill < 0.6 ? 7.5 : 12);
-    const feedWeight = effectiveSkill <= 0.15 ? 0 : 8.5 * effectiveSkill;
-
-    for (let mIdx = 0; mIdx < moves.length; mIdx++) {
-      const [u, v] = moves[mIdx];
-      const tris = findNewTriangles(state, u, v);
-      const gain = tris.reduce((sum, t) => sum + t.points, 0);
-      const pulsarHit = tris.some(t => t.pulsarIds.length > 0) ? 3 : 0;
-
-      let assimBonus = 0;
-      if (tris.length > 0 && searchDepth >= 2) {
-        for (const opp of state.triangles) {
-          if (opp.owner === state.turn) continue;
-          let adj = 0;
-          for (const mine of state.triangles) {
-            if (mine.owner === state.turn && shareEdge(opp, mine)) adj++;
-          }
-          for (const nt of tris) {
-            if (shareEdge(opp, nt)) adj++;
-          }
-          if (adj >= 2) assimBonus += opp.points * 10;
-        }
+    // Core 1-ply evaluator reusable for both step 1 and step 2 of beam search
+    function evaluateSingleMove(curAdj, curValidMat, curMoves, curTriangles, curStepsLeft, curTurnCombo, u, v, threatSelfVal, checkThreats, isStep2) {
+      const tris = findNewTrianglesFast(stars, curAdj, n, u, v);
+      let triPts = 0;
+      let bonusSteps = 0;
+      let hasVoid = false;
+      let hasTwin = false;
+      for (let t = 0; t < tris.length; t++) {
+        triPts += tris[t].points;
+        bonusSteps += tris[t].pulsarCount;
+        if (tris[t].hasVoid) hasVoid = true;
+        if (tris[t].hasTwin) hasTwin = true;
       }
 
-      const nextEdges = [...state.edges, { a: u, b: v, owner: state.turn }];
-      let feedPenalty = 0;
-      let chainBonus = 0;
+      const nextTurnCombo = curTurnCombo + tris.length;
+      let comboBonus = 0;
+      if (tris.length > 0 && nextTurnCombo >= 2) {
+        comboBonus = Math.min(tris.length, nextTurnCombo - 1);
+      }
 
-      for (let k = 0; k < state.stars.length; k++) {
+      const assim = evalAssimilationFast(curTriangles, tris, seat, threshold);
+      const voidSwing = hasVoid ? 1.8 : 0;
+      const twinBonus = hasTwin ? 1.2 : 0;
+      const multiTriExtra = tris.length >= 2 ? (tris.length - 1) * 1.6 : 0;
+      const pulsarBonus = bonusSteps > 0 ? bonusSteps * 3.8 : 0;
+
+      const immediateNetPts = triPts + comboBonus + assim.swing * profile.assimWeight + voidSwing + twinBonus + multiTriExtra;
+      let nebulaConnectBonus = 0;
+      if (profile.tier >= 3 && tris.length > 0 && state.config && state.config.nebulaBonus > 0) {
+        for (let t = 0; t < tris.length; t++) {
+          for (let i = 0; i < curTriangles.length; i++) {
+            if (curTriangles[i].owner === seat && shareEdgeFast(curTriangles[i], tris[t])) {
+              nebulaConnectBonus += 1.6;
+              break;
+            }
+          }
+        }
+      }
+      const immediateScore = immediateNetPts * 14.0 + pulsarBonus + nebulaConnectBonus + assim.nearSetup * 2.2 * profile.assimWeight;
+
+      const stepsAfter = curStepsLeft - 1 + bonusSteps;
+
+      // Temporarily add (u, v) to curAdj to inspect newly created 1-edge closing mouths
+      const rowU = u * n;
+      const rowV = v * n;
+      curAdj[rowU + v] = 1;
+      curAdj[rowV + u] = 1;
+
+      const nextTriangles = tris.length > 0
+        ? buildNextTrianglesFast(curTriangles, tris, seat, threshold)
+        : curTriangles;
+
+      let totalFeedPts = 0;
+      let maxSingleFeed = 0;
+      let isFatalFeed = false;
+      let bestBridgeVal = 0;
+      let mouthCount = 0;
+      const seenMouths = [];
+
+      for (let k = 0; k < n; k++) {
         if (k === u || k === v) continue;
-        for (const end of [u, v]) {
-          const fa = end < k ? end : k;
-          const fb = end < k ? k : end;
-          if (hasEdge(nextEdges, fa, fb)) continue;
-          const follow = findNewTriangles(state, fa, fb, nextEdges);
-          if (follow.length > 0 && isValidEdge(state, fa, fb, nextEdges)) {
-            const pts = follow.reduce((sum, t) => sum + t.points, 0);
-            if (state.stepsLeft >= 2) {
-              chainBonus = Math.max(chainBonus, pts * 4.2);
-            } else {
-              feedPenalty += pts;
+        // Mouth candidate 1: (u, k) if (v, k) already exists and (u, k) is valid
+        if (curAdj[rowV + k] && curValidMat[rowU + k]) {
+          const fa = u < k ? u : k;
+          const fb = u < k ? k : u;
+          const key = fa * n + fb;
+          if (seenMouths.indexOf(key) === -1) {
+            seenMouths.push(key);
+            const follow = findNewTrianglesFast(stars, curAdj, n, fa, fb);
+            if (follow.length > 0) {
+              mouthCount++;
+              let fPts = 0;
+              let fVoid = false;
+              let fPulsar = 0;
+              for (let t = 0; t < follow.length; t++) {
+                fPts += follow[t].points;
+                if (follow[t].hasVoid) fVoid = true;
+                fPulsar += follow[t].pulsarCount;
+              }
+              const fCombo = follow.length >= 2 ? (follow.length - 1) : 0;
+              if (stepsAfter >= 1) {
+                const myAssim = evalAssimilationFast(nextTriangles, follow, seat, threshold);
+                const bVal = fPts + fCombo + myAssim.swing * profile.assimWeight + (fVoid ? 1.5 : 0) + (fPulsar > 0 ? 1.5 : 0);
+                if (bVal > bestBridgeVal) bestBridgeVal = bVal;
+              } else {
+                const oppAssim = evalAssimilationFast(nextTriangles, follow, oppSeat, threshold);
+                const fVal = fPts + fCombo + oppAssim.swing + (fVoid ? 1.6 : 0) + (fPulsar > 0 ? 1.3 : 0);
+                totalFeedPts += fVal;
+                if (fVal > maxSingleFeed) maxSingleFeed = fVal;
+                if (follow.length >= 2 || oppAssim.swing > 0 || fPts >= 2) isFatalFeed = true;
+              }
+            }
+          }
+        }
+        // Mouth candidate 2: (v, k) if (u, k) already exists and (v, k) is valid
+        if (curAdj[rowU + k] && curValidMat[rowV + k]) {
+          const fa = v < k ? v : k;
+          const fb = v < k ? k : v;
+          const key = fa * n + fb;
+          if (seenMouths.indexOf(key) === -1) {
+            seenMouths.push(key);
+            const follow = findNewTrianglesFast(stars, curAdj, n, fa, fb);
+            if (follow.length > 0) {
+              mouthCount++;
+              let fPts = 0;
+              let fVoid = false;
+              let fPulsar = 0;
+              for (let t = 0; t < follow.length; t++) {
+                fPts += follow[t].points;
+                if (follow[t].hasVoid) fVoid = true;
+                fPulsar += follow[t].pulsarCount;
+              }
+              const fCombo = follow.length >= 2 ? (follow.length - 1) : 0;
+              if (stepsAfter >= 1) {
+                const myAssim = evalAssimilationFast(nextTriangles, follow, seat, threshold);
+                const bVal = fPts + fCombo + myAssim.swing * profile.assimWeight + (fVoid ? 1.5 : 0) + (fPulsar > 0 ? 1.5 : 0);
+                if (bVal > bestBridgeVal) bestBridgeVal = bVal;
+              } else {
+                const oppAssim = evalAssimilationFast(nextTriangles, follow, oppSeat, threshold);
+                const fVal = fPts + fCombo + oppAssim.swing + (fVoid ? 1.6 : 0) + (fPulsar > 0 ? 1.3 : 0);
+                totalFeedPts += fVal;
+                if (fVal > maxSingleFeed) maxSingleFeed = fVal;
+                if (follow.length >= 2 || oppAssim.swing > 0 || fPts >= 2) isFatalFeed = true;
+              }
             }
           }
         }
       }
 
-      const noise = (1 - effectiveSkill) * (rng() * 10 - 5) + rng() * 0.2;
-      const sc = gain * gainWeight + pulsarHit + assimBonus + chainBonus * effectiveSkill - feedPenalty * feedWeight + noise;
-      if (sc > bestSc) {
-        bestSc = sc;
-        best = moves[mIdx];
+      // Restore curAdj
+      curAdj[rowU + v] = 0;
+      curAdj[rowV + u] = 0;
+
+      // Residual feed penalty if a bridge opens more mouths than we have steps left to close
+      let residualFeed = 0;
+      if (stepsAfter >= 1 && mouthCount > stepsAfter) {
+        residualFeed = (mouthCount - stepsAfter) * 1.1;
+      }
+
+      let feedPenalty = 0;
+      if (stepsAfter === 0 && totalFeedPts > 0) {
+        feedPenalty = totalFeedPts * profile.feedPenaltyWeight;
+        if (isFatalFeed) {
+          feedPenalty += (maxSingleFeed * 6.0 + 8.0);
+        }
+      } else if (residualFeed > 0) {
+        feedPenalty = residualFeed * profile.feedPenaltyWeight * 0.75;
+      }
+
+      const bridgeW = typeof profile.bridgeWeight === 'number' ? profile.bridgeWeight : 5.0;
+      const step2Discount = isStep2 ? 0.35 : 1.0;
+      const bridgeBonus = (stepsAfter >= 1 && profile.useBridgeLookahead)
+        ? bestBridgeVal * bridgeW * step2Discount
+        : 0;
+
+      // Blocking / interception bonus
+      let blockBonus = 0;
+      if (profile.blockWeight > 0) {
+        if (threatSelfVal > 0) {
+          blockBonus += threatSelfVal * profile.blockWeight * 2.2;
+        }
+        if (checkThreats && oppThreats.length > 0) {
+          const A = stars[u], B = stars[v];
+          for (let ti = 0; ti < oppThreats.length; ti++) {
+            const th = oppThreats[ti];
+            if (th.u === u || th.u === v || th.v === u || th.v === v) continue;
+            if (segIntersect(A, B, stars[th.u], stars[th.v])) {
+              blockBonus += th.val * profile.blockWeight * 3.8;
+            }
+          }
+        }
+      }
+
+      // Endgame pressure for Tier 3+ on quiet safe moves: prefer moves that tighten the board
+      let endgameBonus = 0;
+      if (profile.useEndgamePressure && tris.length === 0 && totalFeedPts === 0 && stepsAfter === 0) {
+        const A = stars[u], B = stars[v];
+        let crossed = 0;
+        for (let mi = 0; mi < curMoves.length; mi++) {
+          const m = curMoves[mi];
+          if (m[0] === u || m[0] === v || m[1] === u || m[1] === v) continue;
+          if (segIntersect(A, B, stars[m[0]], stars[m[1]])) crossed++;
+        }
+        endgameBonus = Math.min(crossed, 6) * 0.55;
+      }
+
+      const score = immediateScore + bridgeBonus + blockBonus + endgameBonus - feedPenalty;
+      return {
+        u,
+        v,
+        score,
+        immediateScore,
+        immediatePts: triPts + assim.swing,
+        tris,
+        bonusSteps,
+        stepsAfter,
+        nextTurnCombo,
+        nextTriangles,
+        totalFeedPts,
+        isFatalFeed,
+        bestBridgeVal,
+        blockBonus,
+        endgameBonus
+      };
+    }
+
+    // Step 1: Evaluate all valid moves with fast 1-ply heuristic
+    const evaluated = new Array(moves.length);
+    for (let i = 0; i < moves.length; i++) {
+      const u = moves[i][0], v = moves[i][1];
+      evaluated[i] = evaluateSingleMove(
+        adj, validMat, moves, state.triangles, state.stepsLeft, state.turnCombo || 0,
+        u, v, oppThreatByIdx[i], true, false
+      );
+    }
+
+    // Step 2: Tier 3 & Tier 4 — 2-step beam search when stepsLeft >= 2
+    let activeCandidates = evaluated;
+    if (profile.beamWidth > 0 && state.stepsLeft >= 2 && moves.length >= 2) {
+      activeCandidates.sort((a, b) => b.score - a.score);
+      const beamCount = Math.min(profile.beamWidth, activeCandidates.length);
+      activeCandidates = activeCandidates.slice(0, beamCount);
+
+      for (let bi = 0; bi < beamCount; bi++) {
+        const cand = activeCandidates[bi];
+        const nextMoves = filterMovesAfterEdge(stars, moves, cand.u, cand.v);
+        if (nextMoves.length === 0) {
+          cand.score = cand.immediateScore + 4.0;
+          cand._postMoves = nextMoves;
+          cand._postAdj = null;
+          cand._postTriangles = cand.nextTriangles;
+          continue;
+        }
+
+        const nextAdj = new Uint8Array(adj);
+        nextAdj[cand.u * n + cand.v] = 1;
+        nextAdj[cand.v * n + cand.u] = 1;
+
+        const nextValidMat = new Uint8Array(n * n);
+        for (let mi = 0; mi < nextMoves.length; mi++) {
+          const a = nextMoves[mi][0], b = nextMoves[mi][1];
+          nextValidMat[a * n + b] = 1;
+          nextValidMat[b * n + a] = 1;
+        }
+
+        let bestStep2 = null;
+        for (let mi = 0; mi < nextMoves.length; mi++) {
+          const m2 = nextMoves[mi];
+          const ev2 = evaluateSingleMove(
+            nextAdj, nextValidMat, nextMoves, cand.nextTriangles,
+            cand.stepsAfter, cand.nextTurnCombo, m2[0], m2[1], 0, false, true
+          );
+          if (!bestStep2 || ev2.score > bestStep2.score) {
+            bestStep2 = ev2;
+          }
+        }
+
+        if (bestStep2) {
+          cand.score = cand.immediateScore + 0.94 * bestStep2.score + cand.blockBonus * 0.55;
+          cand._bestStep2 = bestStep2;
+          cand._postAdj = nextAdj;
+          cand._postMoves = nextMoves;
+        }
       }
     }
 
+    // Step 3: Tier 4 — Minimax opponent reply penalty on top K candidates
+    if (profile.minimaxWeight > 0 && profile.minimaxWidth > 0) {
+      activeCandidates.sort((a, b) => b.score - a.score);
+      const mmCount = Math.min(profile.minimaxWidth, activeCandidates.length);
+      activeCandidates = activeCandidates.slice(0, mmCount);
+
+      for (let mi = 0; mi < mmCount; mi++) {
+        const cand = activeCandidates[mi];
+        let postAdj = null;
+        let postMoves = null;
+        let postTriangles = null;
+        let baseNetScore = 0;
+        let turnPassesToOpp = false;
+
+        if (cand.stepsAfter === 0) {
+          postAdj = new Uint8Array(adj);
+          postAdj[cand.u * n + cand.v] = 1;
+          postAdj[cand.v * n + cand.u] = 1;
+          postMoves = filterMovesAfterEdge(stars, moves, cand.u, cand.v);
+          postTriangles = cand.nextTriangles;
+          baseNetScore = cand.immediateScore + cand.blockBonus;
+          turnPassesToOpp = true;
+        } else if (cand._bestStep2 && cand._bestStep2.stepsAfter === 0 && cand._postAdj && cand._postMoves) {
+          const s2 = cand._bestStep2;
+          postAdj = new Uint8Array(cand._postAdj);
+          postAdj[s2.u * n + s2.v] = 1;
+          postAdj[s2.v * n + s2.u] = 1;
+          postMoves = filterMovesAfterEdge(stars, cand._postMoves, s2.u, s2.v);
+          postTriangles = s2.nextTriangles;
+          baseNetScore = cand.immediateScore + 0.94 * (s2.immediateScore + s2.blockBonus) + cand.blockBonus * 0.55;
+          turnPassesToOpp = true;
+        }
+
+        if (turnPassesToOpp && postMoves && postMoves.length > 0) {
+          const oppBest = evalOpponentBestReply(stars, postAdj, postMoves, postTriangles, oppSeat, threshold, n);
+          cand.score = baseNetScore - profile.minimaxWeight * oppBest * 14.0;
+        }
+      }
+    }
+
+    // Sort descending by final score
+    activeCandidates.sort((a, b) => b.score - a.score);
+
+    // Bank step when allowed (Tier 2+), on last step, no immediate score, and even best move feeds opponent
+    const top = activeCandidates[0];
     if (
       state.config &&
       state.config.allowBank &&
-      effectiveSkill >= 0.8 &&
+      profile.tier >= 2 &&
       state.stepsLeft === 1 &&
-      bestSc < -4 &&
-      ((state.banked && state.banked[state.turn]) || 0) < 1
+      top.immediatePts === 0 &&
+      top.totalFeedPts > 0 &&
+      ((state.banked && state.banked[seat]) || 0) < 1
     ) {
       return { type: 'bank' };
     }
 
-    return { type: 'edge', a: best[0], b: best[1] };
+    // Tier 1 (and casual Tier 0) mild humanized flaw: ONLY when no scoring move exists, prefer wavering among SAFE edges
+    if (profile.flawRate > 0 && top.immediatePts === 0 && rng() < profile.flawRate) {
+      const safePool = activeCandidates.filter(c => c.totalFeedPts === 0 && !c.isFatalFeed);
+      if (safePool.length >= 2) {
+        const poolSize = Math.min(profile.tier === 1 ? 3 : 4, safePool.length);
+        const pickIdx = 1 + Math.floor(rng() * (poolSize - 1));
+        const chosen = safePool[pickIdx];
+        return { type: 'edge', a: chosen.u, b: chosen.v };
+      }
+    }
+
+    // Local tie-break micro-perturbation: randomize among moves within tieEpsilon of max score
+    const eps = profile.tieEpsilon || 0.25;
+    let tieCount = 1;
+    for (let i = 1; i < activeCandidates.length; i++) {
+      if (top.score - activeCandidates[i].score <= eps) {
+        tieCount++;
+      } else {
+        break;
+      }
+    }
+    const chosen = tieCount > 1 ? activeCandidates[Math.floor(rng() * tieCount)] : top;
+    return { type: 'edge', a: chosen.u, b: chosen.v };
   }
 
   return {

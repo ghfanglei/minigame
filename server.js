@@ -211,6 +211,14 @@ function createAppServer(opts = {}) {
         });
         break;
       }
+      case 'update_name': {
+        res = roomManager.updatePlayerName({
+          code: targetCode,
+          clientId,
+          name: msg.name
+        });
+        break;
+      }
       case 'start_match': {
         res = roomManager.startMatch({
           code: targetCode,
@@ -247,6 +255,9 @@ function createAppServer(opts = {}) {
     }
 
     if (targetCode) {
+      if (msg.type !== 'leave_room') {
+        meta.code = targetCode;
+      }
       broadcastRoom(targetCode, { events: res && res.events, toast: res && res.toast });
     }
   }
@@ -417,9 +428,18 @@ function createAppServer(opts = {}) {
       const meta = socketMeta.get(socket);
       socketMeta.delete(socket);
       if (meta && meta.clientId && meta.code) {
-        const res = roomManager.markDisconnected({ code: meta.code, clientId: meta.clientId });
-        if (res && !res.error) {
-          broadcastRoom(meta.code, { events: res.events, toast: res.toast });
+        let hasActiveSibling = false;
+        for (const otherSock of clients) {
+          const otherMeta = socketMeta.get(otherSock);
+          if (otherMeta && otherMeta.clientId === meta.clientId && otherMeta.code === meta.code) {
+            hasActiveSibling = true;
+            break;
+          }
+        }
+        if (hasActiveSibling) return;
+        const affected = roomManager.markDisconnected({ code: meta.code, clientId: meta.clientId });
+        if (Array.isArray(affected) && affected.includes(meta.code)) {
+          broadcastRoom(meta.code);
         }
       }
     };

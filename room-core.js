@@ -413,6 +413,33 @@
       };
     }
 
+    updatePlayerName(opts = {}) {
+      const { code, clientId, name } = opts;
+      const cleanCode = String(code || '').trim();
+      const room = this.rooms.get(cleanCode);
+      if (!room) {
+        return { ok: false, error: 'room_not_found' };
+      }
+      const cid = typeof clientId === 'string' ? clientId.trim() : '';
+      const seatObj = room.seats.find(s => s.type === 'human' && s.clientId === cid);
+      if (!seatObj) {
+        return { ok: false, error: 'seat_not_found' };
+      }
+      const cleanName = sanitizeName(name, seatObj.name);
+      seatObj.name = cleanName;
+      seatObj.customName = true;
+      if (room.match && Array.isArray(room.match.seats)) {
+        const ms = room.match.seats.find(s => s && s.seat === seatObj.seat);
+        if (ms) ms.name = cleanName;
+      }
+      room.updatedAt = this._now();
+      this._notify(cleanCode, { reason: 'player_renamed', clientId: cid, seat: seatObj.seat, name: cleanName });
+      return {
+        ok: true,
+        room: this.getPublicRoom(cleanCode, cid)
+      };
+    }
+
     leaveRoom(opts = {}) {
       const { code, clientId, now } = opts;
       const cleanCode = String(code || '').trim();
