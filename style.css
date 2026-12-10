@@ -252,6 +252,16 @@ html, body {
   padding-left: 3.5px;
 }
 
+.hero-greeting {
+  font-size: 12px;
+  opacity: 0.55;
+  color: var(--ink-secondary);
+  letter-spacing: 1.5px;
+  padding-left: 1.5px;
+  margin-top: 6px;
+  font-weight: 400;
+}
+
 /* Home Bottom Deck: 5-Column Zero-Overflow Grid + Actions */
 .home-deck {
   flex-shrink: 0;

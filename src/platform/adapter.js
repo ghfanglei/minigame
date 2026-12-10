@@ -312,6 +312,33 @@
     };
   }
 
+  function getLocalMinutes(date) {
+    const d = date instanceof Date ? date : new Date(date == null ? Date.now() : date);
+    return d.getHours() * 60 + d.getMinutes();
+  }
+
+  function getAutoThemeForTime(date) {
+    const mins = getLocalMinutes(date);
+    return (mins >= 22 * 60 || mins < 5 * 60 + 30) ? 'night' : 'dawn';
+  }
+
+  function getTimeGreeting(date) {
+    const mins = getLocalMinutes(date);
+    if (mins >= 5 * 60 + 30 && mins < 9 * 60) {
+      return '早安，连几颗晨星醒醒神吧';
+    }
+    if (mins >= 12 * 60 && mins < 16 * 60) {
+      return '午后阳光正好，慢慢画一局';
+    }
+    if (mins >= 17 * 60 && mins < 19 * 60 + 30) {
+      return '日落时分，收下今日的星光';
+    }
+    if (mins >= 22 * 60 || mins < 5 * 60 + 30) {
+      return '夜深了，连几颗星再睡吧';
+    }
+    return '';
+  }
+
   return {
     EVENT_NAMES,
     isWeChatMiniGame,
@@ -321,6 +348,8 @@
     getOrCreateUser,
     setNickname,
     getBjtDateKey,
+    getAutoThemeForTime,
+    getTimeGreeting,
     getSafeTopInset,
     vibrate,
     onHide,

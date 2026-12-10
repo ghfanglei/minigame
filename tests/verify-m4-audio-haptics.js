@@ -166,11 +166,11 @@ async function main() {
     app.tapBoardStar(u);
     assert.deepEqual(vibrates, [], '取消选中不得触发震动');
 
-    // 选星 u (light) + 连线到 v（未成三角）-> 普通连线不额外震动
+    // 选星 u (light) + 连线到 v（未成三角）-> 成功连线再触发一次 light
     vibrates.length = 0;
     app.tapBoardStar(u);
     app.tapBoardStar(v);
-    assert.deepEqual(vibrates, ['light'], '普通连线（未成三角）不得额外震动');
+    assert.deepEqual(vibrates, ['light', 'light'], '普通连线（未成三角）为 light，且不得触发 medium');
 
     // 验证 onHide / onShow 联动不抛错
     if (hideCb) hideCb();

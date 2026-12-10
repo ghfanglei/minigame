@@ -438,6 +438,129 @@
     ctx.restore();
   }
 
+  function drawGoldenHaloRipple(ctx, x, y, now, opts) {
+    const o = opts || {};
+    const isNight = !!o.isNight;
+    const baseR = o.baseR || 14;
+    const maxR = o.maxR || 46;
+    const periodMs = o.periodMs || 2800;
+    const opacity = o.opacity == null ? 1 : clamp01(o.opacity);
+    if (opacity <= 0.005) return;
+
+    const rgb = isNight ? '234, 197, 116' : '226, 180, 90';
+    ctx.save();
+
+    // Soft breathing core aura
+    const breathe = 0.5 + 0.5 * Math.sin((now || 0) * 0.0022);
+    const auraR = baseR * (1.8 + 0.35 * breathe);
+    const aura = ctx.createRadialGradient(x, y, baseR * 0.35, x, y, auraR);
+    aura.addColorStop(0, `rgba(${rgb}, ${(isNight ? 0.24 : 0.20) * opacity})`);
+    aura.addColorStop(0.55, `rgba(${rgb}, ${(isNight ? 0.10 : 0.08) * opacity})`);
+    aura.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(x, y, auraR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Two staggered, gentle golden ripple rings
+    for (let i = 0; i < 2; i++) {
+      const phase = (((now || 0) + i * (periodMs * 0.5)) % periodMs) / periodMs;
+      const p = easeOutCubic(phase);
+      const r = baseR * 0.95 + (maxR - baseR * 0.95) * p;
+      const fadeIn = clamp01(phase / 0.16);
+      const fadeOut = 1 - phase;
+      const alpha = fadeIn * fadeOut * (isNight ? 0.38 : 0.34) * opacity;
+      if (alpha <= 0.004) continue;
+      ctx.strokeStyle = `rgba(${rgb}, ${alpha})`;
+      ctx.lineWidth = Math.max(0.8, 1.8 * (1 - 0.45 * p));
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawHandDrawnGuideArrow(ctx, from, to, now, opts) {
+    if (!from || !to) return;
+    const o = opts || {};
+    const alpha = o.alpha == null ? 1 : clamp01(o.alpha);
+    if (alpha <= 0.005) return;
+
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 28) return;
+
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const padStart = o.padStart == null ? 20 : o.padStart;
+    const padEnd = o.padEnd == null ? 22 : o.padEnd;
+    if (dist <= padStart + padEnd + 6) return;
+
+    const sx = from.x + ux * padStart;
+    const sy = from.y + uy * padStart;
+    const ex = to.x - ux * padEnd;
+    const ey = to.y - uy * padEnd;
+    const segLen = Math.hypot(ex - sx, ey - sy);
+    const perpX = -uy;
+    const perpY = ux;
+    const isNight = !!o.isNight;
+    const colorRgb = o.colorRgb || (isNight ? '234, 197, 116' : '122, 108, 94');
+    const seed = o.seed == null ? 91 : o.seed;
+    const pulse = 0.82 + 0.18 * Math.sin((now || 0) * 0.0036);
+    const strokeAlpha = alpha * 0.72 * pulse;
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(${colorRgb}, ${strokeAlpha})`;
+    ctx.lineWidth = o.lineWidth || 1.75;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Hand-drawn subtle dashed segments with gentle organic wobble
+    const dashLen = 7;
+    const gapLen = 6;
+    const stride = dashLen + gapLen;
+    const flowOffset = (((now || 0) * 0.014) % stride);
+    let idx = 0;
+    for (let d = flowOffset - stride; d < segLen - 4; d += stride) {
+      const a = Math.max(0, d);
+      const b = Math.min(segLen - 4, d + dashLen);
+      if (b - a < 2) {
+        idx++;
+        continue;
+      }
+      const mid = (a + b) * 0.5;
+      const j1 = seededOffset(seed, idx * 3 + 1) * 0.7;
+      const j2 = seededOffset(seed, idx * 3 + 2) * 0.9;
+      const j3 = seededOffset(seed, idx * 3 + 3) * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(sx + ux * a + perpX * j1, sy + uy * a + perpY * j1);
+      ctx.quadraticCurveTo(
+        sx + ux * mid + perpX * j2,
+        sy + uy * mid + perpY * j2,
+        sx + ux * b + perpX * j3,
+        sy + uy * b + perpY * j3
+      );
+      ctx.stroke();
+      idx++;
+    }
+
+    // Hand-drawn small arrowhead at the target end
+    const headLen = 9.5;
+    const angle = Math.atan2(uy, ux);
+    const wingA = angle + Math.PI * 0.78;
+    const wingB = angle - Math.PI * 0.78;
+    ctx.strokeStyle = `rgba(${colorRgb}, ${alpha * 0.85 * pulse})`;
+    ctx.beginPath();
+    ctx.moveTo(ex + Math.cos(wingA) * headLen, ey + Math.sin(wingA) * headLen);
+    ctx.lineTo(ex, ey);
+    ctx.lineTo(ex + Math.cos(wingB) * headLen, ey + Math.sin(wingB) * headLen);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   return {
     PALETTE,
     MODE_PALETTES,
@@ -448,6 +571,8 @@
     renderPaperBackdrop,
     drawWatercolorTriangle,
     drawPencilLine,
-    drawChubbyStar
+    drawChubbyStar,
+    drawGoldenHaloRipple,
+    drawHandDrawnGuideArrow
   };
 });

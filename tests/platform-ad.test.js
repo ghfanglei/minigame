@@ -188,3 +188,32 @@ test('collection-catalog defines 6 watercolor themes with 24 stars each and star
   assert.equal(Catalog.calcStardustFromTriangles(6), 2);
   assert.equal(Catalog.calcStardustFromTriangles(7, true), 4);
 });
+
+test('Adapter time-awareness helpers resolve auto theme and restrained time greetings accurately', () => {
+  const Adapter = require('../src/platform/adapter.js');
+  const at = (h, m) => new Date(2026, 11, 9, h, m, 0);
+
+  // Auto theme: 22:00 - next day 05:30 -> night, else dawn
+  assert.equal(Adapter.getAutoThemeForTime(at(21, 59)), 'dawn');
+  assert.equal(Adapter.getAutoThemeForTime(at(22, 0)), 'night');
+  assert.equal(Adapter.getAutoThemeForTime(at(23, 45)), 'night');
+  assert.equal(Adapter.getAutoThemeForTime(at(0, 0)), 'night');
+  assert.equal(Adapter.getAutoThemeForTime(at(5, 29)), 'night');
+  assert.equal(Adapter.getAutoThemeForTime(at(5, 30)), 'dawn');
+  assert.equal(Adapter.getAutoThemeForTime(at(14, 0)), 'dawn');
+
+  // Time greetings for the 4 configured slots, empty outside
+  assert.equal(Adapter.getTimeGreeting(at(5, 30)), '早安，连几颗晨星醒醒神吧');
+  assert.equal(Adapter.getTimeGreeting(at(8, 59)), '早安，连几颗晨星醒醒神吧');
+  assert.equal(Adapter.getTimeGreeting(at(9, 0)), '');
+  assert.equal(Adapter.getTimeGreeting(at(12, 0)), '午后阳光正好，慢慢画一局');
+  assert.equal(Adapter.getTimeGreeting(at(15, 59)), '午后阳光正好，慢慢画一局');
+  assert.equal(Adapter.getTimeGreeting(at(16, 0)), '');
+  assert.equal(Adapter.getTimeGreeting(at(17, 0)), '日落时分，收下今日的星光');
+  assert.equal(Adapter.getTimeGreeting(at(19, 29)), '日落时分，收下今日的星光');
+  assert.equal(Adapter.getTimeGreeting(at(19, 30)), '');
+  assert.equal(Adapter.getTimeGreeting(at(21, 59)), '');
+  assert.equal(Adapter.getTimeGreeting(at(22, 0)), '夜深了，连几颗星再睡吧');
+  assert.equal(Adapter.getTimeGreeting(at(2, 15)), '夜深了，连几颗星再睡吧');
+  assert.equal(Adapter.getTimeGreeting(at(5, 29)), '夜深了，连几颗星再睡吧');
+});

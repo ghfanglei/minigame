@@ -96,4 +96,11 @@ test('Renderer draws watercolor triangle, pencil line, paper backdrop, and all 5
       });
     }
   }
+
+  assert.doesNotThrow(() => {
+    Renderer.drawGoldenHaloRipple(ctx, 265, 295, 1200, { isNight: false, baseR: 15, maxR: 46 });
+    Renderer.drawGoldenHaloRipple(ctx, 265, 295, 2400, { isNight: true, baseR: 15, maxR: 46 });
+    Renderer.drawHandDrawnGuideArrow(ctx, { x: 180, y: 135 }, { x: 265, y: 295 }, 4500, { alpha: 0.85, isNight: false });
+    Renderer.drawHandDrawnGuideArrow(ctx, { x: 180, y: 135 }, { x: 265, y: 295 }, 4500, { alpha: 0, isNight: true });
+  });
 });

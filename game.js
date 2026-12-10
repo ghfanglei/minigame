@@ -228,6 +228,7 @@
     cleared: {},
     seenIntros: {},
     theme: 'dawn',
+    themeManual: false,
     firstDayKey: todayBjtKey,
     totalGamesPlayed: 0
   };
@@ -238,6 +239,9 @@
       if (!savedProgress.firstDayKey) savedProgress.firstDayKey = todayBjtKey;
     }
   } catch (_) {}
+  if (!savedProgress.themeManual && Adapter && typeof Adapter.getAutoThemeForTime === 'function') {
+    savedProgress.theme = Adapter.getAutoThemeForTime();
+  }
 
   function applyBodyTheme() {
     document.body.classList.toggle('theme-night', savedProgress.theme === 'night');
@@ -346,6 +350,7 @@
     btnLeaderboard: $('btnLeaderboard'),
     btnCollection: $('btnCollection'),
     lblHomeDust: $('lblHomeDust'),
+    heroGreeting: $('heroGreeting'),
     heroHonorBadge: $('heroHonorBadge'),
     startBtnTitle: $('startBtnTitle'),
     startBtnSub: $('startBtnSub'),
@@ -960,6 +965,15 @@
     } catch (_) {}
   }
 
+  function updateHomeGreeting() {
+    if (!dom.heroGreeting) return;
+    const text = (Adapter && typeof Adapter.getTimeGreeting === 'function')
+      ? Adapter.getTimeGreeting()
+      : '';
+    dom.heroGreeting.textContent = text;
+    dom.heroGreeting.classList.toggle('hidden', !text);
+  }
+
   function syncTopIcons() {
     const isNight = savedProgress.theme === 'night';
     const themeHref = isNight ? '#ico-moon' : '#ico-sun';
@@ -971,6 +985,7 @@
     dom.useHomeSound.setAttribute('href', sndHref);
     dom.useGameSound.setAttribute('href', sndHref);
     dom.lblHomeSound.textContent = sfx.enabled ? '音效' : '静音';
+    updateHomeGreeting();
   }
 
   function resizeAll() {
@@ -3173,6 +3188,7 @@
 
   const toggleTheme = () => {
     savedProgress.theme = savedProgress.theme === 'night' ? 'dawn' : 'night';
+    savedProgress.themeManual = true;
     applyBodyTheme();
     saveProgress();
     sfx.select();
