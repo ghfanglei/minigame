@@ -2,7 +2,7 @@
 
 function createWxTransport(opts = {}) {
   const wxEnv = opts.wxEnv || null;
-  const apiBaseUrl = String(opts.apiBaseUrl || '').replace(/\/+$/, '');
+  const cloudFunctionName = String(opts.cloudFunctionName || 'starGame').trim() || 'starGame';
   const storage = opts.storage || null;
   const Engine = opts.engine || null;
   const StreakConfig = opts.streakConfig || null;
@@ -10,6 +10,7 @@ function createWxTransport(opts = {}) {
 
   const LOCAL_PROFILE_KEY = 'ts_wx_local_profile_v2';
   const LOCAL_STREAK_KEY = 'ts_wx_local_streak_v2';
+  const LOCAL_DAILY_KEY = 'ts_wx_local_daily_v2';
 
   function loadLocal(key, fallback) {
     try {
@@ -35,46 +36,77 @@ function createWxTransport(opts = {}) {
     } catch (_) {}
   }
 
-  function apiRequest(pathname, method = 'GET', body = null) {
-    if (!wxEnv || typeof wxEnv.request !== 'function' || !apiBaseUrl) {
-      return Promise.resolve({ networkOk: false, ok: false, status: 0, data: null });
+  function hasCloud() {
+    return Boolean(wxEnv && wxEnv.cloud && typeof wxEnv.cloud.callFunction === 'function');
+  }
+
+  function callCloud(action, payload = {}) {
+    if (!hasCloud()) {
+      return Promise.resolve({ networkOk: false, ok: false, data: null, error: 'cloud_unavailable' });
     }
+    const data = Object.assign({}, payload, { action });
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (out) => {
+        if (settled) return;
+        settled = true;
+        resolve(out);
+      };
       try {
-        wxEnv.request({
-          url: `${apiBaseUrl}${pathname}`,
-          method,
-          header: body ? { 'Content-Type': 'application/json' } : undefined,
-          data: body || undefined,
-          timeout: 8000,
+        const maybePromise = wxEnv.cloud.callFunction({
+          name: cloudFunctionName,
+          data,
           success: (res) => {
-            const status = Number(res && res.statusCode) || 200;
-            const data = (res && res.data && typeof res.data === 'object') ? res.data : {};
-            resolve({ networkOk: true, ok: status >= 200 && status < 300, status, data });
+            const result = (res && res.result && typeof res.result === 'object') ? res.result : {};
+            done({ networkOk: true, ok: Boolean(result.ok), data: result, error: result.error || null });
           },
-          fail: () => {
-            resolve({ networkOk: false, ok: false, status: 0, data: null });
+          fail: (err) => {
+            done({ networkOk: false, ok: false, data: null, error: (err && err.errMsg) || 'cloud_call_failed' });
           }
         });
-      } catch (_) {
-        resolve({ networkOk: false, ok: false, status: 0, data: null });
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise.then(
+            (res) => {
+              const result = (res && res.result && typeof res.result === 'object') ? res.result : {};
+              done({ networkOk: true, ok: Boolean(result.ok), data: result, error: result.error || null });
+            },
+            (err) => {
+              done({ networkOk: false, ok: false, data: null, error: (err && (err.errMsg || err.message)) || 'cloud_call_failed' });
+            }
+          );
+        }
+      } catch (err) {
+        done({ networkOk: false, ok: false, data: null, error: (err && err.message) || 'cloud_call_error' });
       }
     });
   }
 
   async function wxLogin(payload = {}) {
-    const r = await apiRequest('/api/wx/login', 'POST', payload);
-    if (r.networkOk && r.ok) return r.data;
+    const r = await callCloud('loginOrUpdateProfile', {
+      nickname: payload.nickname || ''
+    });
+    const localRun = loadLocal(LOCAL_STREAK_KEY, null);
+    if (r.networkOk && r.ok && r.data) {
+      const merged = {
+        user: r.data.user || { userId: r.data.openid, openid: r.data.openid, nickname: payload.nickname || '星旅人' },
+        collection: r.data.collection || { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+        honors: r.data.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+      };
+      saveLocal(LOCAL_PROFILE_KEY, merged);
+      return Object.assign({}, r.data, {
+        activeRun: localRun && localRun.isActive ? localRun : null
+      });
+    }
+
     const localProf = loadLocal(LOCAL_PROFILE_KEY, {
       user: { userId: payload.fallbackUserId || 'wx_local_guest', nickname: payload.nickname || '星旅人' },
       collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
       honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
     });
-    const localRun = loadLocal(LOCAL_STREAK_KEY, null);
     return {
       ok: true,
       userId: localProf.user.userId,
-      isDevFallback: true,
+      isLocalFallback: true,
       user: localProf.user,
       collection: localProf.collection,
       activeRun: localRun && localRun.isActive ? localRun : null,
@@ -83,9 +115,13 @@ function createWxTransport(opts = {}) {
   }
 
   async function fetchProfile(userId) {
-    const r = await apiRequest(`/api/profile?userId=${encodeURIComponent(userId)}`, 'GET');
-    if (r.networkOk && r.ok) return r.data;
+    const r = await callCloud('loginOrUpdateProfile', {});
     const localRun = loadLocal(LOCAL_STREAK_KEY, null);
+    if (r.networkOk && r.ok && r.data) {
+      return Object.assign({}, r.data, {
+        activeRun: localRun && localRun.isActive ? localRun : null
+      });
+    }
     const localProf = loadLocal(LOCAL_PROFILE_KEY, {
       user: { userId, nickname: '星旅人' },
       collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
@@ -95,17 +131,60 @@ function createWxTransport(opts = {}) {
   }
 
   async function updateNickname(userId, nickname) {
-    const r = await apiRequest('/api/profile', 'POST', { userId, nickname });
-    if (r.networkOk) return r.ok ? { ok: true, user: r.data.user } : Object.assign({ ok: false }, r.data);
-    const prof = loadLocal(LOCAL_PROFILE_KEY, { user: { userId, nickname: '星旅人' }, collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} } });
-    prof.user.nickname = String(nickname || '').trim().slice(0, 12) || '星旅人';
+    const clean = String(nickname || '').trim().slice(0, 12) || '星旅人';
+    const r = await callCloud('loginOrUpdateProfile', { nickname: clean });
+    const prof = loadLocal(LOCAL_PROFILE_KEY, {
+      user: { userId, nickname: clean },
+      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+    });
+    if (r.networkOk && r.ok && r.data && r.data.user) {
+      prof.user = r.data.user;
+      saveLocal(LOCAL_PROFILE_KEY, prof);
+      return { ok: true, user: r.data.user };
+    }
+    prof.user.nickname = clean;
     saveLocal(LOCAL_PROFILE_KEY, prof);
     return { ok: true, user: prof.user };
   }
 
+  async function submitScore(payload = {}) {
+    const r = await callCloud('submitScore', {
+      score: Number(payload.score) || 0,
+      type: payload.type === 'weekly' ? 'weekly' : 'daily',
+      periodKey: payload.periodKey || '',
+      nickname: payload.nickname || '',
+      stageNum: Number(payload.stageNum) || 1
+    });
+    if (r.networkOk && r.ok && r.data) {
+      return { ok: true, data: r.data };
+    }
+    return {
+      ok: false,
+      data: {
+        score: Number(payload.score) || 0,
+        bestScore: Number(payload.score) || 0,
+        beatPercent: 86.4
+      }
+    };
+  }
+
+  async function fetchLeaderboard(type, _userId, periodKey) {
+    const lbType = type === 'weekly' ? 'weekly' : 'daily';
+    const r = await callCloud('getLeaderboard', { type: lbType, periodKey: periodKey || '' });
+    if (r.networkOk && r.ok && r.data) {
+      return r.data;
+    }
+    return {
+      periodKey: 'local',
+      type: lbType,
+      top: [],
+      me: { rank: -1, bestScore: 0, totalPlayers: 0 },
+      nextRival: null
+    };
+  }
+
   async function startStreak(payload = {}) {
-    const r = await apiRequest('/api/streak/start', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, status: r.status, data: r.data };
     const prev = loadLocal(LOCAL_STREAK_KEY, null);
     if (prev && prev.isActive && !payload.restart && payload.resume) {
       return { ok: true, status: 200, data: prev };
@@ -126,21 +205,19 @@ function createWxTransport(opts = {}) {
   }
 
   async function saveStreakSnapshot(payload) {
-    const r = await apiRequest('/api/streak/snapshot', 'POST', payload);
-    if (r.networkOk) return r.data;
     const run = loadLocal(LOCAL_STREAK_KEY, null);
-    if (run && run.runId === payload.runId) {
+    if (run && payload && run.runId === payload.runId) {
       run.snapshot = payload.snapshot;
       saveLocal(LOCAL_STREAK_KEY, run);
     }
     return { ok: true };
   }
 
-  async function rerollStreakStage(payload) {
-    const r = await apiRequest('/api/streak/reroll-stage', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, data: r.data };
+  async function rerollStreakStage() {
     const run = loadLocal(LOCAL_STREAK_KEY, null);
-    const newSeed = StreakConfig ? StreakConfig.rollReplacementSeed(run ? run.seed : 1, run ? run.stageNum : 3) : ((Date.now() >>> 0) || 1);
+    const newSeed = StreakConfig
+      ? StreakConfig.rollReplacementSeed(run ? run.seed : 1, run ? run.stageNum : 3)
+      : ((Date.now() >>> 0) || 1);
     if (run) {
       run.seed = newSeed;
       run.rerolledInStage = 1;
@@ -149,9 +226,7 @@ function createWxTransport(opts = {}) {
     return { ok: true, data: { ok: true, seed: newSeed } };
   }
 
-  async function reviveStreak(payload) {
-    const r = await apiRequest('/api/streak/revive', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, data: r.data };
+  async function reviveStreak() {
     const run = loadLocal(LOCAL_STREAK_KEY, null);
     const newSeed = (Math.random() * 0xffffffff) >>> 0 || 1;
     if (run) {
@@ -160,20 +235,21 @@ function createWxTransport(opts = {}) {
       run.snapshot = null;
       saveLocal(LOCAL_STREAK_KEY, run);
     }
-    return { ok: true, data: { ok: true, seed: newSeed, stageNum: run ? run.stageNum : 1, totalScore: run ? run.totalScore : 0 } };
+    return {
+      ok: true,
+      data: {
+        ok: true,
+        seed: newSeed,
+        stageNum: run ? run.stageNum : 1,
+        totalScore: run ? run.totalScore : 0
+      }
+    };
   }
 
-  async function settleStreak(payload) {
-    const isLocalRun = !payload || !payload.runId || String(payload.runId).startsWith('wxlocal_');
-    if (!isLocalRun) {
-      const r = await apiRequest('/api/streak/settle', 'POST', payload);
-      if (r.networkOk && !(r.status === 404 && r.data && r.data.error === 'RUN_NOT_FOUND')) {
-        return { ok: r.ok, data: r.data };
-      }
-    }
+  async function settleStreak(payload = {}) {
     const run = loadLocal(LOCAL_STREAK_KEY, null) || {
       runId: 'wxlocal_' + Date.now().toString(36),
-      stageNum: Number(payload && payload.stageNum) || 1,
+      stageNum: Number(payload.stageNum) || 1,
       seed: (Math.random() * 0xffffffff) >>> 0 || 1,
       totalScore: 0,
       revivedInStage: 0,
@@ -181,93 +257,209 @@ function createWxTransport(opts = {}) {
       isActive: true,
       snapshot: null
     };
-    if (!String(run.runId || '').startsWith('wxlocal_')) {
-      run.runId = 'wxlocal_' + Date.now().toString(36);
-    }
     const won = Boolean(payload._localWon);
     const verifiedScore = Number(payload.reportedScore) || 0;
     const nextTotal = (run ? run.totalScore : 0) + verifiedScore;
+    const todayBjtKey = Adapter ? Adapter.getBjtDateKey() : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const submitToLeaderboards = (scoreVal, stageVal) => {
+      if (!(scoreVal > 0) || !hasCloud()) return;
+      submitScore({ score: scoreVal, type: 'daily', periodKey: todayBjtKey, stageNum: stageVal }).catch(() => {});
+      submitScore({ score: scoreVal, type: 'weekly', stageNum: stageVal }).catch(() => {});
+    };
+
     if (won && run) {
       run.stageNum += 1;
       run.seed = (Math.random() * 0xffffffff) >>> 0 || 1;
       run.totalScore = nextTotal;
       run.revivedInStage = 0;
       run.rerolledInStage = 0;
+      run.pendingLossScore = 0;
       run.snapshot = null;
       saveLocal(LOCAL_STREAK_KEY, run);
-      return { ok: true, data: { valid: true, won: true, runId: run.runId, verifiedScore, totalScore: nextTotal, nextStageNum: run.stageNum, nextSeed: run.seed, earnedStardust: 1 } };
+      submitToLeaderboards(nextTotal, run.stageNum - 1);
+      return {
+        ok: true,
+        data: {
+          valid: true,
+          won: true,
+          runId: run.runId,
+          verifiedScore,
+          totalScore: nextTotal,
+          nextStageNum: run.stageNum,
+          nextSeed: run.seed,
+          earnedStardust: 1
+        }
+      };
     }
+
     if (!won && payload.pendingRevive && run && run.revivedInStage < 1) {
-      return { ok: true, data: { valid: true, won: false, canRevive: true, verifiedScore, totalScore: run.totalScore } };
+      run.pendingLossScore = verifiedScore;
+      saveLocal(LOCAL_STREAK_KEY, run);
+      return {
+        ok: true,
+        data: {
+          valid: true,
+          won: false,
+          canRevive: true,
+          verifiedScore,
+          totalScore: nextTotal
+        }
+      };
     }
+
     if (run) {
       run.isActive = false;
       run.totalScore = nextTotal;
+      run.pendingLossScore = 0;
       saveLocal(LOCAL_STREAK_KEY, run);
     }
-    return { ok: true, data: { valid: true, won: false, canRevive: false, verifiedScore, totalScore: nextTotal, earnedStardust: 1 } };
-  }
-
-  async function finishStreakLoss(payload) {
-    const r = await apiRequest('/api/streak/finish', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, data: r.data };
-    const run = loadLocal(LOCAL_STREAK_KEY, null);
-    const totalScore = run ? run.totalScore : 0;
-    if (run) {
-      run.isActive = false;
-      saveLocal(LOCAL_STREAK_KEY, run);
-    }
-    return { ok: true, data: { valid: true, won: false, totalScore, earnedStardust: 0 } };
-  }
-
-  async function fetchDailyPuzzle(userId) {
-    const r = await apiRequest(`/api/daily-puzzle?userId=${encodeURIComponent(userId)}`, 'GET');
-    if (r.networkOk && r.ok) return r.data;
-    const dateKey = Adapter ? Adapter.getBjtDateKey() : new Date().toISOString().slice(0, 10);
+    submitToLeaderboards(nextTotal, run ? run.stageNum : 1);
     return {
-      dateKey,
-      seed: Engine ? Engine.hashString(`DAILY-V2-${dateKey}`) : 20261206,
-      freeUsed: 0,
-      extraUsed: 0,
-      maxExtra: 2,
-      bestScore: 0
+      ok: true,
+      data: {
+        valid: true,
+        won: false,
+        canRevive: false,
+        verifiedScore,
+        totalScore: nextTotal,
+        earnedStardust: 1
+      }
     };
   }
 
-  async function settleDailyPuzzle(payload) {
-    const r = await apiRequest('/api/daily-puzzle/settle', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, data: r.data };
-    return { ok: true, data: { valid: true, verifiedScore: payload.reportedScore || 0, bestScore: payload.reportedScore || 0, beatPercent: 86.4, earnedStardust: 1 } };
+  async function finishStreakLoss() {
+    const run = loadLocal(LOCAL_STREAK_KEY, null);
+    const pendingStageScore = run ? (Number(run.pendingLossScore) || 0) : 0;
+    const totalScore = run ? ((Number(run.totalScore) || 0) + pendingStageScore) : 0;
+    if (run) {
+      run.isActive = false;
+      run.totalScore = totalScore;
+      run.pendingLossScore = 0;
+      saveLocal(LOCAL_STREAK_KEY, run);
+    }
+    if (totalScore > 0 && hasCloud()) {
+      const todayBjtKey = Adapter ? Adapter.getBjtDateKey() : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      const stg = run ? run.stageNum : 1;
+      submitScore({ score: totalScore, type: 'daily', periodKey: todayBjtKey, stageNum: stg }).catch(() => {});
+      submitScore({ score: totalScore, type: 'weekly', stageNum: stg }).catch(() => {});
+    }
+    return { ok: true, data: { valid: true, won: false, verifiedScore: pendingStageScore, totalScore, earnedStardust: 0 } };
   }
 
-  async function fetchLeaderboard(type, userId) {
-    const r = await apiRequest(`/api/leaderboard?type=${encodeURIComponent(type || 'daily')}&userId=${encodeURIComponent(userId || '')}`, 'GET');
-    if (r.networkOk && r.ok) return r.data;
-    return { periodKey: 'local', type: type || 'daily', top: [], me: { rank: -1, bestScore: 0, totalPlayers: 0 }, nextRival: null };
+  async function fetchDailyPuzzle() {
+    const dateKey = Adapter ? Adapter.getBjtDateKey() : new Date().toISOString().slice(0, 10);
+    const saved = loadLocal(LOCAL_DAILY_KEY, null);
+    const sameDay = saved && saved.dateKey === dateKey ? saved : null;
+    return {
+      dateKey,
+      seed: Engine ? Engine.hashString(`DAILY-V2-${dateKey}`) : 20261206,
+      freeUsed: sameDay ? Number(sameDay.freeUsed) || 0 : 0,
+      extraUsed: sameDay ? Number(sameDay.extraUsed) || 0 : 0,
+      maxExtra: 2,
+      bestScore: sameDay ? Number(sameDay.bestScore) || 0 : 0
+    };
   }
 
-  async function fetchCollection(userId) {
-    const r = await apiRequest(`/api/collection?userId=${encodeURIComponent(userId)}`, 'GET');
-    if (r.networkOk && r.ok) return r.data.collection;
-    const prof = loadLocal(LOCAL_PROFILE_KEY, { collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} } });
+  async function settleDailyPuzzle(payload = {}) {
+    const dateKey = payload.dateKey || (Adapter ? Adapter.getBjtDateKey() : new Date().toISOString().slice(0, 10));
+    const score = Number(payload.reportedScore) || 0;
+    const prev = loadLocal(LOCAL_DAILY_KEY, null);
+    const cur = (prev && prev.dateKey === dateKey)
+      ? prev
+      : { dateKey, freeUsed: 0, extraUsed: 0, bestScore: 0 };
+
+    if (cur.freeUsed < 1) {
+      cur.freeUsed = 1;
+    } else {
+      cur.extraUsed = Math.min(2, (cur.extraUsed || 0) + 1);
+    }
+    cur.bestScore = Math.max(Number(cur.bestScore) || 0, score);
+    saveLocal(LOCAL_DAILY_KEY, cur);
+
+    let beatPercent = 86.4;
+    if (hasCloud()) {
+      const sub = await submitScore({
+        score: cur.bestScore,
+        type: 'daily',
+        periodKey: dateKey,
+        stageNum: 4
+      });
+      if (sub && sub.ok && sub.data && typeof sub.data.beatPercent === 'number') {
+        beatPercent = sub.data.beatPercent;
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        valid: true,
+        verifiedScore: score,
+        bestScore: cur.bestScore,
+        freeUsed: cur.freeUsed,
+        extraUsed: cur.extraUsed,
+        beatPercent,
+        earnedStardust: 1
+      }
+    };
+  }
+
+  async function fetchCollection() {
+    const prof = loadLocal(LOCAL_PROFILE_KEY, {
+      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} }
+    });
     return prof.collection;
   }
 
-  async function collectionAction(payload) {
-    const r = await apiRequest('/api/collection/action', 'POST', payload);
-    if (r.networkOk) return { ok: r.ok, data: r.data };
-    return { ok: true, data: { ok: true } };
+  async function collectionAction(payload = {}) {
+    const prof = loadLocal(LOCAL_PROFILE_KEY, {
+      user: { userId: 'wx_local_guest', nickname: '星旅人' },
+      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+    });
+    const col = Object.assign(
+      { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      prof.collection || {}
+    );
+    col.litByTheme = Object.assign({}, col.litByTheme || {});
+    col.skinTrials = Object.assign({}, col.skinTrials || {});
+
+    if (payload.action === 'select_theme' && payload.themeId) {
+      col.selectedTheme = String(payload.themeId);
+    } else if (payload.action === 'skin_try' && payload.themeId) {
+      col.selectedTheme = String(payload.themeId);
+      col.skinTrials[payload.themeId] = Date.now() + 24 * 3600 * 1000;
+    } else if (payload.action === 'light_star' && payload.themeId && Number.isInteger(payload.starIdx)) {
+      const lit = Array.isArray(col.litByTheme[payload.themeId]) ? col.litByTheme[payload.themeId].slice() : [];
+      if (!lit.includes(payload.starIdx) && (col.stardust || 0) >= 1) {
+        col.stardust = Math.max(0, (col.stardust || 0) - 1);
+        lit.push(payload.starIdx);
+        lit.sort((a, b) => a - b);
+        col.litByTheme[payload.themeId] = lit;
+      }
+    } else if (payload.action === 'double_stardust') {
+      col.stardust = (col.stardust || 0) + Math.max(0, Math.floor(Number(payload.amount) || 0));
+    } else if (payload.collection && typeof payload.collection === 'object') {
+      Object.assign(col, payload.collection);
+    }
+
+    prof.collection = col;
+    saveLocal(LOCAL_PROFILE_KEY, prof);
+    if (hasCloud()) {
+      callCloud('loginOrUpdateProfile', { collection: col }).catch(() => {});
+    }
+    return { ok: true, data: { ok: true, collection: col } };
   }
 
-  async function sendEvents(userId, events) {
-    const r = await apiRequest('/api/events', 'POST', { userId, events });
-    return r.networkOk ? { ok: r.ok, data: r.data } : { ok: false };
+  async function sendEvents() {
+    return { ok: true };
   }
 
   return {
+    callCloud,
     wxLogin,
     fetchProfile,
     updateNickname,
+    submitScore,
     startStreak,
     saveStreakSnapshot,
     rerollStreakStage,

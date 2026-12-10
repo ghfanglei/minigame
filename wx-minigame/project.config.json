@@ -1,5 +1,6 @@
 {
   "description": "第三颗星 · The Third Star 微信小游戏工程",
+  "cloudfunctionRoot": "cloudfunctions/",
   "packOptions": {
     "ignore": [],
     "include": []

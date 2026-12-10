@@ -11,6 +11,7 @@ const { syncWxMinigame } = require('../scripts/sync-wx-minigame.js');
 const { createWeChatApp } = require('../wx-minigame/src/wx-app.js');
 const { parseLaunchQuery } = require('../wx-minigame/src/wx-share.js');
 const { initOpenDataContext } = require('../wx-minigame/openDataContext/index.js');
+const { createMockCloudHub } = require('./helpers/mock-cloud-env.js');
 
 function createMockContext2D(recordedTexts) {
   return {
@@ -80,7 +81,7 @@ function createMockCanvas(recordedTexts) {
   };
 }
 
-function createMockWxEnv(baseUrl) {
+function createMockWxEnv(cloudClient) {
   const store = new Map();
   let hideCb = null;
   let showCb = null;
@@ -105,6 +106,8 @@ function createMockWxEnv(baseUrl) {
   };
 
   return {
+    cloud: cloudClient ? cloudClient.clientCloud : undefined,
+    store,
     openMessages,
     sharedCanvas,
     triggerHide() { if (hideCb) hideCb(); },
@@ -214,11 +217,16 @@ test('wx-minigame package sync meets 2.2MB budget and preserves required project
     'README.md',
     'openDataContext/index.js',
     'src/config.js',
+    'src/wx-font.js',
     'src/wx-app.js',
     'src/wx-ui.js',
     'src/wx-audio.js',
     'src/wx-share.js',
     'src/wx-transport.js',
+    'src/wx-room-socket.js',
+    'cloudfunctions/starGame/index.js',
+    'cloudfunctions/starGame/package.json',
+    'cloudfunctions/starGame/shared/engine.js',
     'shared/engine.js',
     'shared/streak-config.js',
     'shared/collection-catalog.js',
@@ -271,37 +279,30 @@ test('POST /api/wx/login provides deterministic dev fallback identity and profil
 });
 
 test('Headless wx-minigame runs full tutorial -> streak (without removed items) -> onHide snapshot -> leaderboard & openDataContext -> collection -> 5:4 share card', async (t) => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-wx-e2e-'));
-  const tmpLb = path.join(tmpDir, 'daily-lb.json');
-  const appSrv = createAppServer({ leaderboardFile: tmpLb });
-  await new Promise((res) => appSrv.server.listen(0, '127.0.0.1', res));
-  const { port } = appSrv.server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
-
-  const mockWx = createMockWxEnv(baseUrl);
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const playerCloud = hub.createClient('openid_e2e_player');
+  const mockWx = createMockWxEnv(playerCloud);
   const mainCanvas = createMockCanvas();
   const app = createWeChatApp({
     wxEnv: mockWx,
     canvas: mainCanvas,
     config: {
-      API_BASE_URL: baseUrl,
+      CLOUD_ENV_ID: 'test-env',
+      CLOUD_FUNCTION_NAME: 'starGame',
       AD_UNIT_IDS: { default: 'adunit-test-reward', interstitial: '' },
-      ENABLE_WX_LOGIN: true,
-      getApiBaseUrl: () => baseUrl
+      ENABLE_WX_LOGIN: true
     }
   });
 
-  t.after(async () => {
+  t.after(() => {
     app.destroy();
-    await appSrv.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // 1. Silent wx.login + home boot
+  // 1. Silent cloud login via OPENID + home boot
   await app.boot();
   const st0 = app.getDebugState();
   assert.equal(st0.loggedIn, true);
-  assert.match(st0.userId, /^wx_dev_[0-9a-f]{16}$/);
+  assert.equal(st0.userId, 'openid_e2e_player');
   assert.equal(st0.screen, 'home');
 
   // 2. Tutorial 3 steps -> automatic transition into Streak Stage 1
@@ -343,11 +344,12 @@ test('Headless wx-minigame runs full tutorial -> streak (without removed items) 
   await waitFor(() => app.getDebugState().engineState.edges.length === 1, 2000, 'edge drawn');
   mockWx.triggerHide();
 
-  await waitFor(async () => {
-    const profRes = await fetch(`${baseUrl}/api/profile?userId=${encodeURIComponent(app.getDebugState().userId)}`);
-    const prof = await profRes.json();
-    return Boolean(prof.activeRun && prof.activeRun.snapshot && Array.isArray(prof.activeRun.snapshot.actionLog) && prof.activeRun.snapshot.actionLog.length >= 2);
-  }, 2500, 'onHide snapshot saved to SQLite');
+  await waitFor(() => {
+    const raw = mockWx.store.get('ts_wx_local_streak_v2');
+    if (!raw) return false;
+    const saved = JSON.parse(raw);
+    return Boolean(saved && saved.snapshot && Array.isArray(saved.snapshot.actionLog) && saved.snapshot.actionLog.length >= 2);
+  }, 2500, 'onHide snapshot saved locally');
 
   // 4. Back home -> Leaderboard modal + Friends tab (openDataContext)
   tapRegionById(app, 'game_back');
@@ -360,13 +362,10 @@ test('Headless wx-minigame runs full tutorial -> streak (without removed items) 
   tapRegionById(app, 'lb_close');
   assert.equal(app.getDebugState().modal, null);
 
-  // 5. Collection modal -> Switch theme -> Skin try rewarded ad
+  // 5. Collection modal (v3-08) -> Switch postcard via next chevron -> Close
   tapRegionById(app, 'home_col');
-  tapRegionById(app, 'col_tab_summer_firefly');
+  tapRegionById(app, 'col_next');
   assert.equal(app.getDebugState().colThemeId, 'summer_firefly');
-
-  tapRegionById(app, 'col_skin_try');
-  await waitFor(() => app.getDebugState().collection.selectedTheme === 'summer_firefly', 2000, 'skin_try applied summer_firefly');
   tapRegionById(app, 'col_close');
   assert.equal(app.getDebugState().modal, null);
 

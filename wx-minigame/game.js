@@ -14,6 +14,12 @@ const { createWxTransport } = require('./src/wx-transport.js');
 const { createWeChatApp } = require('./src/wx-app.js');
 
 if (typeof wx !== 'undefined' && typeof wx.createCanvas === 'function') {
+  if (wx.cloud && typeof wx.cloud.init === 'function') {
+    wx.cloud.init({
+      env: Config.CLOUD_ENV_ID,
+      traceUser: true
+    });
+  }
   const mainCanvas = wx.createCanvas();
   const app = createWeChatApp({
     wxEnv: wx,

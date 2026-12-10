@@ -45,6 +45,55 @@
     }
   };
 
+  const MODE_PALETTES = {
+    solo: {
+      isNight: false,
+      paperBg: '#FAF4E8',
+      inkMain: '#4A3F35',
+      inkMuted: '#85776A',
+      goldAccent: '#DFB158',
+      players: [
+        { hex: '#D97D64', rgb: '217, 125, 100' },
+        { hex: '#7B9E87', rgb: '123, 158, 135' },
+        { hex: '#9B8EA9', rgb: '155, 142, 169' },
+        { hex: '#7FAAC2', rgb: '127, 170, 194' }
+      ]
+    },
+    versus: {
+      isNight: true,
+      paperBg: '#141B2D',
+      inkMain: '#F4E8C1',
+      inkMuted: '#A7B4CC',
+      goldAccent: '#F0CA74',
+      players: [
+        { hex: '#F06A62', rgb: '240, 106, 98' },
+        { hex: '#4AD4CF', rgb: '74, 212, 207' },
+        { hex: '#C694F2', rgb: '198, 148, 242' },
+        { hex: '#F2C166', rgb: '242, 193, 102' }
+      ]
+    },
+    couple: {
+      isNight: false,
+      paperBg: '#F9ECEC',
+      inkMain: '#543D44',
+      inkMuted: '#8D727B',
+      goldAccent: '#E4A89B',
+      players: [
+        { hex: '#E4848B', rgb: '228, 132, 139' },
+        { hex: '#9F8BC4', rgb: '159, 139, 196' },
+        { hex: '#DF9B86', rgb: '223, 155, 134' },
+        { hex: '#8FA7CE', rgb: '143, 167, 206' }
+      ]
+    }
+  };
+
+  function getSeatColorForMode(seat, visualMode) {
+    const modePal = MODE_PALETTES[visualMode] || MODE_PALETTES.solo;
+    const list = modePal.players;
+    const idx = ((Math.max(1, Number(seat) || 1) - 1) % list.length + list.length) % list.length;
+    return list[idx];
+  }
+
   function clamp01(t) {
     return t <= 0 ? 0 : (t >= 1 ? 1 : t);
   }
@@ -317,13 +366,15 @@
       grad.addColorStop(1, '#f6d77d');
     }
 
+    // Lightweight soft drop shadow (avoids expensive per-frame GPU/CPU shadowBlur on mobile)
     ctx.save();
-    ctx.shadowColor = isNight ? 'rgba(8, 12, 18, 0.42)' : 'rgba(135, 92, 42, 0.18)';
-    ctx.shadowBlur = 4;
-    ctx.shadowOffsetY = 1.5;
-    ctx.fillStyle = grad;
+    ctx.translate(0, 1.8);
+    ctx.fillStyle = isNight ? 'rgba(8, 12, 18, 0.24)' : 'rgba(135, 92, 42, 0.11)';
     ctx.fill();
     ctx.restore();
+
+    ctx.fillStyle = grad;
+    ctx.fill();
 
     ctx.lineWidth = Math.max(1.1, r * 0.11);
     ctx.lineJoin = 'round';
@@ -389,7 +440,9 @@
 
   return {
     PALETTE,
+    MODE_PALETTES,
     getSeatColor,
+    getSeatColorForMode,
     easeOutCubic,
     easeOutBack,
     renderPaperBackdrop,

@@ -10,6 +10,7 @@ const MAX_MAIN_PACKAGE_BYTES = Math.floor(2.2 * 1024 * 1024);
 
 const COPY_MANIFEST = [
   ['engine.js', 'shared/engine.js'],
+  ['engine.js', 'cloudfunctions/starGame/shared/engine.js'],
   ['src/core/streak-config.js', 'shared/streak-config.js'],
   ['src/data/collection-catalog.js', 'shared/collection-catalog.js'],
   ['src/platform/adapter.js', 'shared/adapter.js'],
@@ -23,7 +24,7 @@ function walkSizes(dirPath, rootBase = dirPath, entries = []) {
   if (!fs.existsSync(dirPath)) return entries;
   const items = fs.readdirSync(dirPath, { withFileTypes: true });
   for (const item of items) {
-    if (item.name === '.DS_Store' || item.name === 'node_modules') continue;
+    if (item.name === '.DS_Store' || item.name === 'node_modules' || item.name === 'cloudfunctions') continue;
     const fullPath = path.join(dirPath, item.name);
     if (item.isDirectory()) {
       walkSizes(fullPath, rootBase, entries);

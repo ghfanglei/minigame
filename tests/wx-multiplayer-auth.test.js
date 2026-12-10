@@ -7,8 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const Engine = require('../engine.js');
-const { createAppServer } = require('../server.js');
 const { createWeChatApp } = require('../wx-minigame/src/wx-app.js');
+const { createMockCloudHub } = require('./helpers/mock-cloud-env.js');
 
 function createMockContext2D(recordedTexts) {
   return {
@@ -95,6 +95,7 @@ function createRealWsMockWxEnv(opts = {}) {
   const platform = opts.platform || 'android';
 
   return {
+    cloud: opts.cloudClient ? opts.cloudClient.clientCloud : undefined,
     store,
     createdButtons,
     activeWsList,
@@ -108,9 +109,7 @@ function createRealWsMockWxEnv(opts = {}) {
       if (keyboardConfirmCb) keyboardConfirmCb({ value });
     },
     forceDropSockets() {
-      for (const ws of activeWsList.slice()) {
-        try { ws.close(); } catch (_) {}
-      }
+      if (opts.cloudHub) opts.cloudHub.dropWatchersForDoc();
     },
     getWindowInfo() {
       return Object.assign({}, winInfo);
@@ -270,31 +269,27 @@ function tapRegionById(app, regionId) {
   app.tapAt(x, y);
 }
 
-test('Multiplayer E2E: host + friend join via share card before wx.login, sync real nicknames, play turns, reconnect without unauthorized_client', async (t) => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-wx-mp-'));
-  const tmpLb = path.join(tmpDir, 'daily-lb.json');
-  const appSrv = createAppServer({ leaderboardFile: tmpLb });
-  await new Promise((res) => appSrv.server.listen(0, '127.0.0.1', res));
-  const { port } = appSrv.server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
+test('Multiplayer E2E (wx.cloud + rooms.watch): host + friend join via share card, sync real nicknames, play turns, reconnect cleanly without unauthorized_client', async (t) => {
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const hostCloud = hub.createClient('openid_host_001');
+  const friendCloud = hub.createClient('openid_friend_002');
 
   const hostTexts = [];
   const friendTexts = [];
-  const hostWx = createRealWsMockWxEnv({ loginCode: 'host_code_001', loginDelayMs: 5 });
+  const hostWx = createRealWsMockWxEnv({ cloudHub: hub, cloudClient: hostCloud });
   const hostApp = createWeChatApp({
     wxEnv: hostWx,
     canvas: createMockCanvas(hostTexts),
-    config: { API_BASE_URL: baseUrl, ENABLE_WX_LOGIN: true, getApiBaseUrl: () => baseUrl }
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
   });
 
   let friendApp = null;
   let friendWx = null;
 
-  t.after(async () => {
+  t.after(() => {
     hostApp.destroy();
     if (friendApp) friendApp.destroy();
-    await appSrv.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    assert.equal(hub.getActiveWatcherCount(), 0, 'All rooms.watch listeners must close on destroy');
   });
 
   // 1. Host boots, sees wx.createUserInfoButton on Home, authorizes real nickname
@@ -333,27 +328,22 @@ test('Multiplayer E2E: host + friend join via share card before wx.login, sync r
   assert.equal(hostApp.getDebugState().invitedSeats[2], true, 'Bottom share should mark next unmarked empty seat');
   const vibBeforeJoin = hostWx.vibrateCalls.length;
 
-  // 3. Friend cold-launches via share card BEFORE wx.login finishes (delayed login simulates race condition!)
+  // 3. Friend cold-launches via share card and joins via cloud OPENID
   friendWx = createRealWsMockWxEnv({
-    loginCode: 'friend_code_002',
-    loginDelayMs: 120,
+    cloudHub: hub,
+    cloudClient: friendCloud,
     launchQuery: { room: roomCode, inviter: '林星河' }
   });
   friendApp = createWeChatApp({
     wxEnv: friendWx,
     canvas: createMockCanvas(friendTexts),
-    config: { API_BASE_URL: baseUrl, ENABLE_WX_LOGIN: true, getApiBaseUrl: () => baseUrl }
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
   });
 
   const friendBootPromise = friendApp.boot();
-  // Wait for Friend to join room BEFORE wx.login finishes
   await waitFor(() => Boolean(friendApp.getDebugState().roomData && friendApp.getDebugState().mySeat === 2), 3000, 'friend joined seat 2');
-  const clientIdBeforeLogin = friendApp.getDebugState().roomClientId;
-
-  // Now wait for wx.login to complete (which updates st.userId to wx_dev_...)
   await friendBootPromise;
-  assert.match(friendApp.getDebugState().userId, /^wx_dev_/);
-  assert.equal(friendApp.getDebugState().roomClientId, clientIdBeforeLogin, 'roomClientId must remain immutable across wx.login');
+  assert.equal(friendApp.getDebugState().userId, 'openid_friend_002');
 
   // 4. Friend declines wx.createUserInfoButton in room and sets custom nickname via wx.showKeyboard fallback
   friendApp.renderFrame(Date.now());
@@ -546,35 +536,31 @@ test('Waiting room keep-alive across onHide/onShow, exit confirm modal after inv
   fakeNow += 2 * 60 * 1000;
   assert.deepEqual(rm.pruneIdleRooms(fakeNow), [ttlCode], 'Waiting room should prune after 15 minutes idle');
 
-  // 2. Real WS server: host backgrounds & reconnects without losing room, exit confirm modal, expired room UI
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-wx-keepalive-'));
-  const tmpLb = path.join(tmpDir, 'daily-lb.json');
-  const appSrv = createAppServer({ leaderboardFile: tmpLb });
-  await new Promise((res) => appSrv.server.listen(0, '127.0.0.1', res));
-  const { port } = appSrv.server.address();
-  const baseUrl = `http://127.0.0.1:${port}`;
+  // 2. Cloud watch: host backgrounds & reconnects without losing room, exit confirm modal, expired room UI
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const hostCloud = hub.createClient('openid_keepalive_host');
+  const guestCloud = hub.createClient('openid_expired_guest');
 
-  const hostWx = createRealWsMockWxEnv({ loginCode: 'keepalive_host' });
+  const hostWx = createRealWsMockWxEnv({ cloudHub: hub, cloudClient: hostCloud });
   const hostTexts = [];
   const hostApp = createWeChatApp({
     wxEnv: hostWx,
     canvas: createMockCanvas(hostTexts),
-    config: { API_BASE_URL: baseUrl, ENABLE_WX_LOGIN: true, getApiBaseUrl: () => baseUrl }
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
   });
 
-  const guestWx = createRealWsMockWxEnv({ loginCode: 'expired_guest' });
+  const guestWx = createRealWsMockWxEnv({ cloudHub: hub, cloudClient: guestCloud });
   const guestTexts = [];
   const guestApp = createWeChatApp({
     wxEnv: guestWx,
     canvas: createMockCanvas(guestTexts),
-    config: { API_BASE_URL: baseUrl, ENABLE_WX_LOGIN: true, getApiBaseUrl: () => baseUrl }
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
   });
 
-  t.after(async () => {
+  t.after(() => {
     hostApp.destroy();
     guestApp.destroy();
-    await appSrv.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    assert.equal(hub.getActiveWatcherCount(), 0, 'All watchers closed after keepalive test');
   });
 
   await hostApp.boot();

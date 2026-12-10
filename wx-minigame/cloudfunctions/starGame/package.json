@@ -1,0 +1,9 @@
+{
+  "name": "starGame",
+  "version": "1.0.0",
+  "description": "第三颗星 · 微信云开发统一路由云函数（登录、好友房实时联机、防作弊棋盘校验、排行榜）",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}

@@ -330,6 +330,88 @@
     ]
   };
 
+  const COUPLE_CONSTELLATIONS = {
+    classic: {
+      key: 'classic',
+      name: '经典',
+      subtitle: '经典平衡星阵',
+      tagline: '十二颗星错落有致，匀净平衡的经典星图',
+      coords: [
+        [126, 90], [238, 84], [308, 174], [300, 296],
+        [236, 396], [120, 394], [52, 302], [60, 180],
+        [142, 206], [216, 184], [230, 276], [146, 308]
+      ],
+      wireframe: [
+        [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 0],
+        [8, 9], [9, 10], [10, 11], [11, 8],
+        [0, 8], [1, 9], [3, 10], [5, 11]
+      ]
+    },
+    couple_heart: {
+      key: 'couple_heart',
+      name: '心动',
+      subtitle: '心形星阵',
+      tagline: '十二颗星绘成一颗温柔的心',
+      coords: [
+        [176, 136], [118, 94], [244, 96], [44, 154], [296, 154],
+        [68, 240], [286, 246], [116, 318], [242, 320], [180, 392],
+        [138, 224], [224, 230]
+      ],
+      wireframe: [
+        [0, 1], [1, 3], [3, 5], [5, 7], [7, 9],
+        [9, 8], [8, 6], [6, 4], [4, 2], [2, 0],
+        [0, 10], [0, 11], [10, 11]
+      ]
+    },
+    couple_moon: {
+      key: 'couple_moon',
+      name: '弯月',
+      subtitle: '新月与伴星',
+      tagline: '一弯柔月与两颗相守伴星',
+      coords: [
+        [226, 76], [148, 96], [98, 162], [66, 242], [94, 326],
+        [162, 386], [244, 386], [166, 170], [142, 254], [184, 318],
+        [272, 198], [246, 286]
+      ],
+      wireframe: [
+        [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6],
+        [0, 7], [7, 8], [8, 9], [9, 6], [10, 11]
+      ]
+    },
+    couple_twin: {
+      key: 'couple_twin',
+      name: '双星',
+      subtitle: '对称星群与鹊桥',
+      tagline: '左右双星群以两颗鹊桥星相连',
+      coords: [
+        [66, 108], [138, 148], [52, 200], [118, 262], [72, 340],
+        [166, 200], [188, 286], [284, 124], [224, 168], [308, 216],
+        [254, 296], [288, 370]
+      ],
+      wireframe: [
+        [0, 1], [0, 2], [2, 3], [3, 4], [1, 3],
+        [1, 5], [5, 8], [3, 6], [6, 10],
+        [7, 8], [7, 9], [9, 10], [10, 11], [8, 10]
+      ]
+    },
+    couple_infinity: {
+      key: 'couple_infinity',
+      name: '长久',
+      subtitle: '无限 ∞ 星轨',
+      tagline: '首尾相衔的无限星轨，岁岁长久',
+      coords: [
+        [50, 224], [84, 126], [148, 150], [180, 216], [136, 290],
+        [56, 308], [230, 166], [296, 152], [308, 232], [270, 316],
+        [202, 308], [176, 386]
+      ],
+      wireframe: [
+        [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0],
+        [3, 6], [6, 7], [7, 8], [8, 9], [9, 10], [10, 3],
+        [4, 11], [10, 11]
+      ]
+    }
+  };
+
   const MULTI_SCALE_BY_PLAYERS = {
     2: { starCount: 14, minD: 62, goldenCount: 2, pulsarCount: 2 },
     3: { starCount: 18, minD: 52, goldenCount: 3, pulsarCount: 2 },
@@ -337,6 +419,20 @@
   };
 
   const MULTI_PRESETS = {
+    classic: {
+      key: 'classic',
+      name: '经典',
+      label: '《经典》',
+      subtitle: '经典平衡星阵 · 十二颗星均匀排布',
+      isCouple: false,
+      coupleKey: 'classic',
+      useGolden: false,
+      usePulsar: false,
+      darkCount: 0,
+      allowReroll: false,
+      allowBank: false,
+      nebulaBonus: 0
+    },
     intro: {
       key: 'intro',
       name: '初识',
@@ -410,6 +506,62 @@
       darkCount: 0,
       allowReroll: true,
       allowBank: true,
+      nebulaBonus: 0
+    },
+    couple_heart: {
+      key: 'couple_heart',
+      name: '心动',
+      label: '《心动》',
+      subtitle: '恋人共绘 · 心形浪漫星阵',
+      isCouple: true,
+      coupleKey: 'couple_heart',
+      useGolden: false,
+      usePulsar: false,
+      darkCount: 0,
+      allowReroll: false,
+      allowBank: false,
+      nebulaBonus: 0
+    },
+    couple_moon: {
+      key: 'couple_moon',
+      name: '弯月',
+      label: '《弯月》',
+      subtitle: '恋人共绘 · 新月与伴星',
+      isCouple: true,
+      coupleKey: 'couple_moon',
+      useGolden: false,
+      usePulsar: false,
+      darkCount: 0,
+      allowReroll: false,
+      allowBank: false,
+      nebulaBonus: 0
+    },
+    couple_twin: {
+      key: 'couple_twin',
+      name: '双星',
+      label: '《双星》',
+      subtitle: '恋人共绘 · 左右对称星群与鹊桥',
+      isCouple: true,
+      coupleKey: 'couple_twin',
+      useGolden: false,
+      usePulsar: false,
+      darkCount: 0,
+      allowReroll: false,
+      allowBank: false,
+      nebulaBonus: 0
+    },
+    couple_infinity: {
+      key: 'couple_infinity',
+      name: '长久',
+      label: '《长久》',
+      subtitle: '恋人共绘 · 无限 ∞ 浪漫星轨',
+      isCouple: true,
+      coupleKey: 'couple_infinity',
+      useGolden: false,
+      usePulsar: false,
+      darkCount: 0,
+      allowReroll: false,
+      allowBank: false,
       nebulaBonus: 0
     }
   };
@@ -627,17 +779,28 @@
 
   // --- Match Creation ---
   function resolveConfig(mode, playerCount, stageIdx, presetKey, opts = {}) {
-    const isMulti = mode === 'pass' || mode === 'room' || mode === 'pvp';
+    const isMulti = mode === 'pass' || mode === 'room' || mode === 'pvp' || mode === 'couple';
     if (isMulti) {
       const scale = MULTI_SCALE_BY_PLAYERS[playerCount] || MULTI_SCALE_BY_PLAYERS[2];
-      const preset = MULTI_PRESETS[presetKey] || MULTI_PRESETS.pulsar;
+      const defaultKey = mode === 'couple' ? 'couple_heart' : 'pulsar';
+      const preset = MULTI_PRESETS[presetKey] || MULTI_PRESETS[defaultKey] || MULTI_PRESETS.pulsar;
+      const coupleTpl = preset.coupleKey && COUPLE_CONSTELLATIONS[preset.coupleKey]
+        ? COUPLE_CONSTELLATIONS[preset.coupleKey]
+        : null;
+      const isCouple = opts.roomMode === 'versus'
+        ? false
+        : (opts.roomMode === 'couple' ? true : Boolean(preset.isCouple || mode === 'couple'));
       return {
         isMulti: true,
+        isCouple,
+        roomMode: opts.roomMode || (isCouple ? 'couple' : 'versus'),
+        coupleKey: coupleTpl ? coupleTpl.key : null,
+        coupleCoords: coupleTpl ? coupleTpl.coords : null,
         presetKey: preset.key,
         name: preset.name,
         label: preset.label,
         subtitle: preset.subtitle,
-        starCount: scale.starCount,
+        starCount: coupleTpl ? coupleTpl.coords.length : scale.starCount,
         minD: scale.minD,
         goldenCount: preset.useGolden ? scale.goldenCount : 0,
         pulsarCount: preset.usePulsar ? scale.pulsarCount : 0,
@@ -755,15 +918,15 @@
   function createMatchState(opts = {}) {
     const seed = (opts.seed !== undefined && opts.seed !== null ? opts.seed : 12345) >>> 0;
     const mode = opts.mode || 'stage';
-    const isMulti = mode === 'pass' || mode === 'room' || mode === 'pvp';
+    const isMulti = mode === 'pass' || mode === 'room' || mode === 'pvp' || mode === 'couple';
     const rawPlayers = opts.playerCount || (Array.isArray(opts.seats) ? opts.seats.length : 2);
-    const playerCount = isMulti ? Math.max(2, Math.min(4, Number(rawPlayers) || 2)) : 2;
+    const playerCount = mode === 'couple' ? 2 : (isMulti ? Math.max(2, Math.min(4, Number(rawPlayers) || 2)) : 2);
     const stageIdx = mode === 'daily'
       ? 3
       : Math.max(0, Math.min(STAGES.length - 1, Number(opts.stageIdx ?? (mode === 'challenge' ? 2 : 0)) || 0));
     const stageNum = mode === 'streak' ? Math.max(1, Math.floor(Number(opts.stageNum) || 1)) : 1;
 
-    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep });
+    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep, roomMode: opts.roomMode });
     const presetKey = isMulti ? config.presetKey : null;
 
     if (mode === 'tutorial') {
@@ -878,7 +1041,19 @@
     }
 
     const stars = [];
-    if (!isMulti && config.preset && PRESET_COORDS[config.preset]) {
+    if (Array.isArray(config.coupleCoords) && config.coupleCoords.length > 0) {
+      config.coupleCoords.forEach((pt, idx) => {
+        stars.push({
+          id: idx,
+          x: pt[0],
+          y: pt[1],
+          golden: false,
+          pulsar: false,
+          pulsarUsed: false,
+          phase: (idx * 0.67) % 6.28
+        });
+      });
+    } else if (!isMulti && config.preset && PRESET_COORDS[config.preset]) {
       PRESET_COORDS[config.preset].forEach(pt => {
         const jx = (rng() - 0.5) * 0.016;
         const jy = (rng() - 0.5) * 0.016;
@@ -2346,6 +2521,7 @@
     PLAYER_PALETTE,
     STAGES,
     PRESET_COORDS,
+    COUPLE_CONSTELLATIONS,
     MULTI_PRESETS,
     mulberry32,
     hashString,
