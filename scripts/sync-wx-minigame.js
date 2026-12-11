@@ -15,9 +15,7 @@ const COPY_MANIFEST = [
   ['src/data/collection-catalog.js', 'shared/collection-catalog.js'],
   ['src/platform/adapter.js', 'shared/adapter.js'],
   ['src/platform/ad-manager.js', 'shared/ad-manager.js'],
-  ['src/render/watercolor-renderer.js', 'shared/watercolor-renderer.js'],
-  ['assets/icon-144.png', 'assets/icon-144.png'],
-  ['assets/icon-512.png', 'assets/icon-512.png']
+  ['src/render/watercolor-renderer.js', 'shared/watercolor-renderer.js']
 ];
 
 function walkSizes(dirPath, rootBase = dirPath, entries = []) {

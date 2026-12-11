@@ -217,36 +217,48 @@
     const washR = Math.max(6, maxR * (0.25 + 0.9 * p));
     const jit = seed != null ? seededOffset(seed, 1) * 0.8 : 0;
 
+    // Gentle inset toward centroid creates airy paper breathing room between neighboring facets
+    const insetPt = (pt) => {
+      const dx = cx - pt.x;
+      const dy = cy - pt.y;
+      const d = Math.hypot(dx, dy) || 1;
+      const shift = Math.min(3.4, d * 0.075);
+      return { x: pt.x + (dx / d) * shift, y: pt.y + (dy / d) * shift };
+    };
+    const Ai = insetPt(A);
+    const Bi = insetPt(B);
+    const Ci = insetPt(C);
+
     ctx.save();
     ctx.beginPath();
-    ctx.moveTo(A.x, A.y);
-    ctx.lineTo(B.x, B.y);
-    ctx.lineTo(C.x, C.y);
+    ctx.moveTo(Ai.x, Ai.y);
+    ctx.lineTo(Bi.x, Bi.y);
+    ctx.lineTo(Ci.x, Ci.y);
     ctx.closePath();
     ctx.clip();
 
     if (washImg) {
-      const minX = Math.min(A.x, B.x, C.x);
-      const minY = Math.min(A.y, B.y, C.y);
-      const bw = Math.max(10, Math.max(A.x, B.x, C.x) - minX);
-      const bh = Math.max(10, Math.max(A.y, B.y, C.y) - minY);
+      const minX = Math.min(Ai.x, Bi.x, Ci.x);
+      const minY = Math.min(Ai.y, Bi.y, Ci.y);
+      const bw = Math.max(10, Math.max(Ai.x, Bi.x, Ci.x) - minX);
+      const bh = Math.max(10, Math.max(Ai.y, Bi.y, Ci.y) - minY);
       ctx.save();
-      ctx.globalAlpha = (isNight ? 0.32 : 0.45) * p;
+      ctx.globalAlpha = (isNight ? 0.24 : 0.32) * p;
       ctx.drawImage(washImg, minX - 4, minY - 4, bw + 8, bh + 8);
       ctx.restore();
     }
 
     const grad = ctx.createRadialGradient(cx + jit, cy - jit, Math.max(1, washR * 0.08), cx, cy, washR);
-    grad.addColorStop(0, `rgba(${rgb}, ${(isNight ? 0.22 : 0.20) * p})`);
-    grad.addColorStop(0.68, `rgba(${rgb}, ${(isNight ? 0.30 : 0.27) * p})`);
-    grad.addColorStop(1, `rgba(${rgb}, ${(isNight ? 0.42 : 0.36) * p})`);
+    grad.addColorStop(0, `rgba(${rgb}, ${(isNight ? 0.18 : 0.14) * p})`);
+    grad.addColorStop(0.68, `rgba(${rgb}, ${(isNight ? 0.26 : 0.21) * p})`);
+    grad.addColorStop(1, `rgba(${rgb}, ${(isNight ? 0.36 : 0.28) * p})`);
     ctx.fillStyle = grad;
     ctx.fill();
 
-    // Inner pigment pooling edge
-    ctx.lineWidth = 2.4;
+    // Delicate inner watercolor pigment edge
+    ctx.lineWidth = 1.4;
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = `rgba(${rgb}, ${(isNight ? 0.52 : 0.44) * p})`;
+    ctx.strokeStyle = `rgba(${rgb}, ${(isNight ? 0.36 : 0.26) * p})`;
     ctx.stroke();
 
     ctx.restore();

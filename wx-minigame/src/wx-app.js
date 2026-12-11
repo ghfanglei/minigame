@@ -3,6 +3,16 @@
 const wxUi = require('./wx-ui.js');
 const wxFont = require('./wx-font.js');
 const { createWxAssets } = require('./wx-assets.js');
+const wxFlavor = require('./wx-flavor.js');
+
+// Stage 2 & 3 Battle Immersion / Tactile Feel Constants
+const VS_INTRO_MS = 1800;
+const BOARD_SHAKE_MS = 120;
+const BOARD_SHAKE_MAX_PX = 3;
+const STEAL_VIGNETTE_MS = 520;
+const FINALE_SLOWMO_MS = 600;
+const STAR_SHAKE_MS = 220;
+const VIEW_FADE_MS = 200;
 
 function fallbackParseLaunchQuery(options) {
   const query = options && options.query ? options.query : options;
@@ -444,6 +454,8 @@ function createWeChatApp(options = {}) {
   });
 
   const audio = createWxAudio(wxEnv);
+  const aiChatter = wxFlavor.createAiChatter();
+  const meteorScheduler = wxFlavor.createMeteorScheduler();
 
   const st = {
     screen: 'home',
@@ -511,6 +523,16 @@ function createWeChatApp(options = {}) {
     bubbles: [],
     shakeStar: null,
     selectedStar: null,
+    loveMotes: [],
+    shockwaves: [],
+    vsIntro: null,
+    boardShake: null,
+    stealVignette: null,
+    finaleFocus: null,
+    lastViewKey: 'home|none',
+    viewFadeAt: 0,
+    firstBloomPlayed: false,
+    consecutiveWins: 0,
     pointer: { x: 0, y: 0, dragging: false },
     guidePair: null,
     toast: null,
@@ -835,19 +857,19 @@ function createWeChatApp(options = {}) {
   function computeGameLayout() {
     if (cachedGameLayout) return cachedGameLayout;
     const menuBottom = cachedMenuBottom;
-    const yTop = Math.max(menuBottom + 10, safeTop + 52);
-    const stripY = yTop + 34;
-    const toastY = stripY + 48;
+    const yTop = Math.max(menuBottom + 4, safeTop + 44);
+    const stripY = yTop + 30;
+    const toastY = stripY + 52;
     const boardTop = stripY + 56;
-    const orbR = 38;
-    const extraBottomLift = 36; // strictly >= 32px above safeArea.bottom
+    const orbR = 32;
+    const extraBottomLift = 30; // strictly >= 28px above safeArea.bottom
     const bottomSafeLimit = viewH - safeBottom;
     const orbCy = bottomSafeLimit - extraBottomLift - orbR;
-    const orbLabelY = orbCy + 16;
-    const coachY = orbCy - orbR - 22;
-    const boardBottom = coachY - 16;
-    const boardH = Math.max(220, boardBottom - boardTop);
-    const rect = { x: 14, y: boardTop, w: viewW - 28, h: boardH };
+    const orbLabelY = orbCy + 14;
+    const coachY = orbCy - orbR - 14;
+    const boardBottom = coachY - 12;
+    const boardH = Math.max(240, boardBottom - boardTop);
+    const rect = { x: 10, y: boardTop, w: viewW - 20, h: boardH };
     cachedBoardVp = Engine.computeViewportTransform(rect.w, rect.h);
     cachedGameLayout = {
       menuBottom,
@@ -1041,6 +1063,132 @@ function createWeChatApp(options = {}) {
     });
   }
 
+  function spawnLoveMotes(x, y, count = 4) {
+    const now = Date.now();
+    const n = Math.max(3, Math.min(5, count));
+    for (let i = 0; i < n; i++) {
+      st.loveMotes.push({
+        x: x + (Math.random() - 0.5) * 26,
+        y: y + (Math.random() - 0.5) * 14,
+        vx: (Math.random() - 0.5) * 14,
+        vy: -(18 + Math.random() * 20),
+        r: 2.0 + Math.random() * 1.4,
+        born: now,
+        life: 860 + Math.random() * 340,
+        blush: i % 2 === 0
+      });
+    }
+  }
+
+  function spawnShockwave(x, y, rgb, isBig = false) {
+    st.shockwaves.push({
+      x,
+      y,
+      color: rgb || '217, 134, 98',
+      born: Date.now(),
+      dur: isBig ? 540 : 420,
+      maxR: isBig ? 74 : 52,
+      isBig
+    });
+  }
+
+  function triggerBoardShake(amp = 2.4, dur = BOARD_SHAKE_MS) {
+    st.boardShake = {
+      born: Date.now(),
+      dur: Math.min(BOARD_SHAKE_MS, dur),
+      amp: Math.min(BOARD_SHAKE_MAX_PX, amp)
+    };
+  }
+
+  function starShakeOffset(starId, now) {
+    const sh = st.shakeStar;
+    if (!sh || sh.id !== starId) return 0;
+    const dt = now - sh.born;
+    if (dt < 0 || dt >= (sh.dur || STAR_SHAKE_MS)) {
+      st.shakeStar = null;
+      return 0;
+    }
+    const p = dt / (sh.dur || STAR_SHAKE_MS);
+    return Math.sin(p * Math.PI * 5) * 4.5 * (1 - p);
+  }
+
+  function drawInsightGlow(ctx2, star, now, activeRgb, isNight) {
+    if (!star) return;
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.0075);
+    const r = 22 + pulse * 4;
+    ctx2.save();
+    const grad = ctx2.createRadialGradient(star.x, star.y, 8, star.x, star.y, r + 6);
+    const goldRgb = isNight ? '248, 218, 128' : '232, 182, 84';
+    grad.addColorStop(0, `rgba(${goldRgb}, ${(0.24 + pulse * 0.18).toFixed(3)})`);
+    grad.addColorStop(0.65, `rgba(${activeRgb || goldRgb}, ${(0.14 + pulse * 0.12).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(${goldRgb}, 0)`);
+    ctx2.fillStyle = grad;
+    ctx2.beginPath();
+    ctx2.arc(star.x, star.y, r + 6, 0, Math.PI * 2);
+    ctx2.fill();
+    ctx2.strokeStyle = `rgba(${goldRgb}, ${(0.55 + pulse * 0.3).toFixed(3)})`;
+    ctx2.lineWidth = 1.6;
+    ctx2.beginPath();
+    ctx2.arc(star.x, star.y, 19.5 + pulse * 1.8, 0, Math.PI * 2);
+    ctx2.stroke();
+    ctx2.restore();
+  }
+
+  function triggerVsIntro(es, mode) {
+    if (!es || mode === 'tutorial' || mode === 'couple' || isCoupleMatch(es)) {
+      st.vsIntro = null;
+      return;
+    }
+    if ((es.edges || []).length > 0) {
+      st.vsIntro = null;
+      return;
+    }
+    const isVersus = mode === 'room';
+    const seatList = (mode === 'room' && st.roomData && Array.isArray(st.roomData.seats))
+      ? st.roomData.seats
+      : (Array.isArray(es.seats) ? es.seats : []);
+    const getSeatName = (seatNum, fb) => {
+      const f = seatList.find((s) => s && s.seat === seatNum && s.name);
+      return f ? cleanDisplayNickname(f.name, fb) : fb;
+    };
+    const rivalNames = ['小猫头鹰', '小狐狸', '小刺猬', '小鹿', '小鲸鱼'];
+    const defaultOpp = isVersus ? '好友' : rivalNames[((st.stageNum || 1) - 1) % rivalNames.length];
+    const p1Name = isVersus ? getSeatName(1, '你') : cleanDisplayNickname(st.nickname, '你');
+    const p2Name = isVersus ? getSeatName(2, defaultOpp) : defaultOpp;
+    const now = Date.now();
+    st.vsIntro = {
+      born: now,
+      until: now + VS_INTRO_MS,
+      p1Name,
+      p2Name,
+      p1Color: getSeatColorForCurrentMode(1).hex,
+      p2Color: getSeatColorForCurrentMode(2).hex,
+      title: isVersus ? '星河对决' : `第 ${st.stageNum || 1} 局 · 观星启程`,
+      isVersus
+    };
+    if (typeof audio.vsCountdown === 'function') {
+      audio.vsCountdown(0);
+    }
+  }
+
+  function updateDynamicMusic(es) {
+    if (!audio || typeof audio.setMusicIntensity !== 'function') return;
+    if (!es || st.screen !== 'game' || es.phase === 'ended') {
+      audio.setMusicIntensity({ intense: false, tense: false });
+      return;
+    }
+    const litTris = (es.triangles || []).length;
+    const targetTris = Math.max(litTris, es.totalTargetTris || 1);
+    const remain = Math.max(0, targetTris - litTris);
+    const ratio = targetTris > 0 ? litTris / targetTris : 0;
+    const s1 = (es.scores && es.scores[1]) || 0;
+    const s2 = (es.scores && es.scores[2]) || 0;
+    const closeMatch = Math.abs(s1 - s2) <= 2;
+    const isVersus = st.mode === 'room' && !isCoupleMatch(es);
+    const tense = !isCoupleMatch(es) && ((remain <= 3 && targetTris >= 4) || (ratio >= 0.65 && closeMatch) || (isVersus && ratio >= 0.55));
+    audio.setMusicIntensity({ intense: tense, tense });
+  }
+
   function syncFromEngineState(es, events = [], isFresh = false) {
     if (!es) return;
     const prevTurn = st.engineState ? st.engineState.turn : null;
@@ -1075,6 +1223,7 @@ function createWeChatApp(options = {}) {
 
     if (isFresh || turnChanged) {
       if (typeof audio.resetTurnCombo === 'function') audio.resetTurnCombo();
+      if (turnChanged && typeof aiChatter.onTurnAdvance === 'function') aiChatter.onTurnAdvance();
     }
 
     if (isFresh) {
@@ -1093,7 +1242,19 @@ function createWeChatApp(options = {}) {
       st.hintEdge = null;
       st.matchHighlights = { maxComboInMove: 0, maxAssimilateInMove: 0 };
       st.endPauseAt = 0;
-      st.endPauseMs = coupleActive ? 600 : 450;
+      st.endPauseMs = coupleActive ? 600 : (versusActive ? FINALE_SLOWMO_MS : 450);
+      st.loveMotes = [];
+      st.shockwaves = [];
+      st.boardShake = null;
+      st.stealVignette = null;
+      st.finaleFocus = null;
+      st.firstBloomPlayed = false;
+      if (typeof aiChatter.reset === 'function') aiChatter.reset();
+      if (typeof meteorScheduler.reset === 'function') meteorScheduler.reset(now);
+      if (!versusActive && !coupleActive && st.mode !== 'tutorial' && (es.edges || []).length === 0) {
+        aiChatter.trigger('open', now, es.seed || 0);
+      }
+      triggerVsIntro(es, st.mode);
     }
 
     const nextEdgeKeys = new Set();
@@ -1179,7 +1340,17 @@ function createWeChatApp(options = {}) {
       if (playerAssimilated > st.matchHighlights.maxAssimilateInMove) st.matchHighlights.maxAssimilateInMove = playerAssimilated;
       if (es.phase === 'ended' && !st.endPauseAt) {
         st.endPauseAt = now;
-        st.endPauseMs = coupleActive ? 600 : 450;
+        st.endPauseMs = coupleActive ? 600 : (versusActive ? FINALE_SLOWMO_MS : 450);
+        if (typeof audio.pauseMusicBeat === 'function') audio.pauseMusicBeat(320);
+        if (versusActive && !st.finaleFocus) {
+          st.finaleFocus = {
+            born: now,
+            dur: FINALE_SLOWMO_MS,
+            x: lastTriCx || 180,
+            y: lastTriCy || 220,
+            color: getSeatColorForCurrentMode(es.winner || mySeat).rgb
+          };
+        }
       }
     }
     for (const k of Object.keys(st.triAnim)) {
@@ -1194,10 +1365,16 @@ function createWeChatApp(options = {}) {
     st.guidePair = null;
 
     if (!isFresh) {
+      const oppAssimilated = assimilatedCount > playerAssimilated;
+      const oppClaimed = newTriCount > playerNewTris;
+      const waveCol = getSeatColorForCurrentMode(oppClaimed || oppAssimilated ? (mySeat === 1 ? 2 : 1) : mySeat).rgb;
+
       if (assimilatedCount > 0) {
+        spawnShockwave(lastTriCx, lastTriCy, waveCol, true);
         if (coupleActive) {
           st.coupleResonanceCount = (st.coupleResonanceCount || 0) + assimilatedCount;
           audio.claim(2, true);
+          spawnLoveMotes(lastTriCx, lastTriCy, 4);
           if (Adapter) Adapter.vibrate('light', wxEnv);
           const whispers = ['星轨交汇', '心有灵犀', '星光共鸣'];
           const whisper = whispers[st.coupleResonanceCount % whispers.length];
@@ -1211,7 +1388,11 @@ function createWeChatApp(options = {}) {
           });
         } else {
           audio.assimilate();
+          if (oppAssimilated) {
+            st.stealVignette = { born: now, dur: STEAL_VIGNETTE_MS };
+          }
           if (versusActive) {
+            triggerBoardShake(oppAssimilated ? 2.8 : 2.3, 115);
             if (wxEnv && typeof wxEnv.vibrateShort === 'function') {
               try { wxEnv.vibrateShort({ type: 'medium' }); } catch (_) {}
             } else if (Adapter) {
@@ -1226,13 +1407,25 @@ function createWeChatApp(options = {}) {
               life: 1150
             });
           } else if (Adapter) {
-            Adapter.vibrate(newTriCount >= 2 ? 'medium' : 'light', wxEnv);
+            Adapter.vibrate('medium', wxEnv);
+          }
+          if (!versusActive && st.mode !== 'tutorial') {
+            aiChatter.trigger(oppAssimilated ? 'tight' : 'steal', now, (es.edges || []).length);
           }
           showToast(versusActive ? `反同化成功！翻转 ${assimilatedCount} 处星域` : `星域同化！翻转 ${assimilatedCount} 处三角`);
         }
       } else if (newTriCount > 0) {
+        if (!st.firstBloomPlayed) {
+          st.firstBloomPlayed = true;
+          if (typeof audio.firstBloomChord === 'function') audio.firstBloomChord();
+        }
         audio.claim(newTriCount, hasSpecial || (versusActive && newTriCount >= 2));
+        spawnShockwave(lastTriCx, lastTriCy, waveCol, newTriCount >= 2);
+        if (coupleActive) {
+          spawnLoveMotes(lastTriCx, lastTriCy, 3);
+        }
         if (versusActive && newTriCount >= 2) {
+          triggerBoardShake(2.2, 110);
           if (wxEnv && typeof wxEnv.vibrateShort === 'function') {
             try { wxEnv.vibrateShort({ type: 'medium' }); } catch (_) {}
           } else if (Adapter) {
@@ -1248,7 +1441,13 @@ function createWeChatApp(options = {}) {
           });
           showToast(`一笔双响！连夺 ${newTriCount} 处星域`);
         } else if (Adapter) {
-          Adapter.vibrate(newTriCount >= 2 ? 'medium' : 'light', wxEnv);
+          Adapter.vibrate('medium', wxEnv);
+        }
+        if (!versusActive && !coupleActive && st.mode !== 'tutorial') {
+          const lit = (es.triangles || []).length;
+          const target = Math.max(lit, es.totalTargetTris || 1);
+          const ev = (target - lit <= 3) ? 'tight' : (!oppClaimed && newTriCount >= 2 ? 'steal' : null);
+          if (ev) aiChatter.trigger(ev, now, lit);
         }
       } else if (nextEdgeKeys.size > prevCount) {
         audio.line();
@@ -1285,7 +1484,8 @@ function createWeChatApp(options = {}) {
                 settledAt: now + 360,
                 seed: ((now & 0xff) + ev.rolledValue * 17) & 0xff
               };
-              if (audio && typeof audio.select === 'function') audio.select();
+              if (audio && typeof audio.roll === 'function') audio.roll();
+              else if (audio && typeof audio.select === 'function') audio.select();
             }
           }
           if (ev && ev.type === 'burst_shatter') showToast('破局星爆：震断一条孤立连线！');
@@ -1304,6 +1504,7 @@ function createWeChatApp(options = {}) {
         showToast(`已超越「${rivalNick}」！`);
       }
     }
+    updateDynamicMusic(es);
   }
 
   async function refreshProfile() {
@@ -1347,7 +1548,7 @@ function createWeChatApp(options = {}) {
 
     const opt = (!restart && st.activeRun)
       ? st.activeRun
-      : { stageNum: 1, seed: (Math.random() * 0xffffffff) >>> 0 || 1, totalScore: 0, rerolledInStage: 0, revivedInStage: 0 };
+      : { stageNum: 1, seed: ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0) || 1, totalScore: 0, rerolledInStage: 0, revivedInStage: 0 };
 
     if (restart) st.runId = null;
     st.stageNum = opt.stageNum || 1;
@@ -1358,7 +1559,8 @@ function createWeChatApp(options = {}) {
     st.lastHintAt = 0;
     st.actionLog = [];
 
-    const esOpt = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: opt.seed });
+    const effectiveWins = Math.max(st.consecutiveWins || 0, savedProgress.totalWins || 0);
+    const esOpt = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: opt.seed, consecutiveWins: effectiveWins });
     syncFromEngineState(esOpt, [], true);
 
     const initPromise = (async () => {
@@ -1398,7 +1600,7 @@ function createWeChatApp(options = {}) {
 
             if (snapLog.length === 0 && playerAlreadyActed) {
               if (!sameSeed && st.actionLog.every((a) => a && a.type === 'roll')) {
-                const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed });
+                const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed, consecutiveWins: Math.max(st.consecutiveWins || 0, savedProgress.totalWins || 0) });
                 const prevActions = st.actionLog.slice();
                 st.actionLog = [];
                 let lastEvents = [];
@@ -1412,7 +1614,7 @@ function createWeChatApp(options = {}) {
                 syncFromEngineState(es, lastEvents, false);
               }
             } else {
-              const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed });
+              const es = Engine.createMatchState({ mode: 'streak', stageNum: st.stageNum, seed: d.seed, consecutiveWins: Math.max(st.consecutiveWins || 0, savedProgress.totalWins || 0) });
               st.actionLog = [];
               for (const act of snapLog) {
                 const out = Engine.applyAction(es, act);
@@ -1660,10 +1862,25 @@ function createWeChatApp(options = {}) {
         }
       : { stars: [], edges: [], triangles: [] };
 
+    const myTrisCount = (es && (es.playerTrisCount || (es.scores && es.scores[1]))) || 0;
+    const scoreDiff = es && es.scores ? Math.abs((es.scores[1] || 0) - (es.scores[2] || 0)) : 0;
+    const starWhisper = typeof wxFlavor.pickStarWhisper === 'function'
+      ? wxFlavor.pickStarWhisper({ mode, myTris: myTrisCount, streak: stageNum || 1, won: Boolean(won), scoreDiff })
+      : highlightText;
+    const microGoalResult = (es && es.microGoal && typeof Engine.evaluateMicroGoal === 'function')
+      ? Engine.evaluateMicroGoal(es)
+      : (es && es.microGoalResult ? es.microGoalResult : null);
+    const starRating = (es && typeof es.starRating === 'number')
+      ? es.starRating
+      : (won ? (microGoalResult && microGoalResult.completed ? 3 : 2) : ((es && es.scores && es.scores[1] > 0) ? 1 : 0));
+
     return {
       constellationTitle,
       galleryPlaque,
       highlightText,
+      starWhisper,
+      microGoalResult,
+      starRating,
       rivalName: mode === 'room' ? '好友星旅人' : rival.name,
       rivalQuote: mode === 'room' ? (won ? '这一局连得真漂亮，下次再约一盘！' : '差一点点就翻盘啦，再来一局吧！') : rival.quote,
       achievementStamp: newlyEarned.length ? newlyEarned[0] : null,
@@ -1992,6 +2209,9 @@ function createWeChatApp(options = {}) {
       syncCloudScore(st.totalScore);
 
       if (won) {
+        st.consecutiveWins = (st.consecutiveWins || 0) + 1;
+        savedProgress.totalWins = (savedProgress.totalWins || 0) + 1;
+        saveProgress();
         const nextStageNum = data.nextStageNum || (st.stageNum + 1);
         const nextSeed = data.nextSeed || ((Math.random() * 0xffffffff) >>> 0 || 1);
         st.pendingNextStage = { stageNum: nextStageNum, seed: nextSeed };
@@ -2131,7 +2351,8 @@ function createWeChatApp(options = {}) {
           holdMs: 340,
           seed: (rollStartedAt & 0xff)
         };
-        if (audio && typeof audio.select === 'function') audio.select();
+        if (audio && typeof audio.roll === 'function') audio.roll();
+        else if (audio && typeof audio.select === 'function') audio.select();
         if (Adapter) Adapter.vibrate('light', wxEnv);
 
         roomSocket.sendAction(roomAct, { silentError: true }).then((res) => {
@@ -3374,6 +3595,28 @@ function createWeChatApp(options = {}) {
     drawAssetIcon('iconPause', viewW - 28, iconY, 20, { isNight, color: isVersus ? '#E8D5A8' : inkMain });
     hits.addCircle('game_pause', viewW - 28, iconY, 24, () => { audio.select(); st.modal = 'pause'; });
 
+    // Row 1 Center: Clear Stage & Total Score header in solo mode (or Mode label in tutorial)
+    if (!isVersus && !isCouple) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (st.mode === 'tutorial') {
+        ctx.fillStyle = inkMuted;
+        ctx.font = wxFont.font(13, 500);
+        ctx.fillText(`新手引导 · 第 ${st.tutorialStep || 1}/3 步`, viewW / 2, iconY);
+      } else {
+        const p1ScoreTop = (es.scores && es.scores[1]) || 0;
+        const totalScoreTop = st.mode === 'streak' ? (st.totalScore + (es.commercialScore || 0)) : p1ScoreTop;
+        const headerLabel = st.mode === 'daily'
+          ? `每日星图 · ${totalScoreTop} 分`
+          : `第 ${st.stageNum || 1} 局 · 累计 ${totalScoreTop} 分`;
+        ctx.fillStyle = inkMuted;
+        ctx.font = wxFont.font(12.5, 400);
+        ctx.fillText(headerLabel, viewW / 2, iconY);
+      }
+      ctx.restore();
+    }
+
     // Row 2: Clean 3-column HUD strip with clear Nickname / Score hierarchy & turn focus
     const stripY = layout.stripY;
     const stripMidY = stripY + 22;
@@ -3480,44 +3723,185 @@ function createWeChatApp(options = {}) {
       ctx.fillText(String(p2Score), viewW - 36, scoreY);
       ctx.restore();
     } else {
-      // Solo mode (v3-02): layered typography — larger bold numbers, smaller warm gray-brown labels
+      // Solo mode: Crystal-clear color-coded match scoreboard (● 你 N  |  剩 X 格  |  M 对手 ●)
       const p1Score = (es.scores && es.scores[1]) || 0;
-      const stageScore = st.mode === 'streak' ? (st.totalScore + (es.commercialScore || 0)) : p1Score;
+      const p2Score = (es.scores && es.scores[2]) || 0;
+      const p1ColObj = getSeatColorForCurrentMode(1);
+      const p2ColObj = getSeatColorForCurrentMode(2);
       const rivalNames = ['小猫头鹰', '小狐狸', '小刺猬', '小鹿', '小鲸鱼'];
       const rivalName = rivalNames[((st.stageNum || 1) - 1) % rivalNames.length];
+      const isEndedSolo = es.phase === 'ended';
+      const p1Active = !isEndedSolo && es.turn === 1;
+      const p2Active = !isEndedSolo && es.turn === 2;
+      const breath = 0.5 + 0.5 * Math.sin(now * 0.005);
       const lblFont = wxFont.font(12, 400);
-      const numFont = wxFont.font(15.5, 700);
+      const numFont = wxFont.font(16, 700);
+      const rowY = stripY + 15;
 
+      // Left: Player color dot + 你 + current triangles score
+      ctx.save();
+      ctx.globalAlpha = isEndedSolo ? 1 : (p1Active ? 1.0 : 0.56);
+      if (p1Active) {
+        const h1 = ctx.createRadialGradient(24, rowY, 2, 24, rowY, 10 + breath * 3);
+        h1.addColorStop(0, `rgba(${p1ColObj.rgb}, ${(0.42 + breath * 0.22).toFixed(3)})`);
+        h1.addColorStop(1, `rgba(${p1ColObj.rgb}, 0)`);
+        ctx.fillStyle = h1;
+        ctx.beginPath(); ctx.arc(24, rowY, 10 + breath * 3, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = p1ColObj.hex;
+      ctx.beginPath(); ctx.arc(24, rowY, 5, 0, Math.PI * 2); ctx.fill();
       drawLayeredMetric(ctx, [
-        { text: '第', font: lblFont, color: inkMuted, gap: 3 },
-        { text: String(st.stageNum || 1), font: numFont, color: inkMain, gap: 3 },
-        { text: '局 ·', font: lblFont, color: inkMuted, gap: 4 },
-        { text: String(stageScore), font: numFont, color: inkMain, gap: 3 },
-        { text: '分', font: lblFont, color: inkMuted }
-      ], 20, stripMidY, 'left');
+        { text: '你', font: wxFont.font(13, 500), color: inkMain, gap: 6 },
+        { text: String(p1Score), font: numFont, color: p1ColObj.hex }
+      ], 35, rowY, 'left');
+      ctx.restore();
 
+      // Center: Remaining triangles
       if (remain > 0) {
         drawLayeredMetric(ctx, [
-          { text: '剩余', font: lblFont, color: inkMuted, gap: 3.5 },
-          { text: String(remain), font: numFont, color: inkMain, gap: 3.5 },
+          { text: '剩', font: lblFont, color: inkMuted, gap: 3 },
+          { text: String(remain), font: wxFont.font(15, 700), color: inkMain, gap: 3 },
           { text: '格', font: lblFont, color: inkMuted }
-        ], viewW / 2, stripMidY, 'center');
+        ], viewW / 2, rowY, 'center');
       } else {
         ctx.textAlign = 'center';
         ctx.fillStyle = inkMuted;
         ctx.font = lblFont;
-        ctx.fillText('已全部围完', viewW / 2, stripMidY);
+        ctx.fillText('已绘完', viewW / 2, rowY);
       }
 
+      // Right: AI triangles score + AI name + AI color dot
+      ctx.save();
+      ctx.globalAlpha = isEndedSolo ? 1 : (p2Active ? 1.0 : 0.56);
+      if (p2Active) {
+        const h2 = ctx.createRadialGradient(viewW - 24, rowY, 2, viewW - 24, rowY, 10 + breath * 3);
+        h2.addColorStop(0, `rgba(${p2ColObj.rgb}, ${(0.42 + breath * 0.22).toFixed(3)})`);
+        h2.addColorStop(1, `rgba(${p2ColObj.rgb}, 0)`);
+        ctx.fillStyle = h2;
+        ctx.beginPath(); ctx.arc(viewW - 24, rowY, 10 + breath * 3, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = p2ColObj.hex;
+      ctx.beginPath(); ctx.arc(viewW - 24, rowY, 5, 0, Math.PI * 2); ctx.fill();
       drawLayeredMetric(ctx, [
-        { text: '对手 ·', font: lblFont, color: inkMuted, gap: 4 },
+        { text: String(p2Score), font: numFont, color: p2ColObj.hex, gap: 6 },
         { text: rivalName, font: wxFont.font(13, 500), color: inkMain }
-      ], viewW - 20, stripMidY, 'right');
+      ], viewW - 35, rowY, 'right');
+      ctx.restore();
     }
     ctx.restore();
 
+    // Stage 2: Midnight versus shooting star
+    if (isVersus && meteorScheduler && typeof meteorScheduler.update === 'function') {
+      const m = meteorScheduler.update(now, viewW, yTop + 46);
+      if (m && m.alpha > 0.01) {
+        ctx.save();
+        const mg = ctx.createLinearGradient(m.x0, m.y0, m.x1, m.y1);
+        mg.addColorStop(0, 'rgba(255, 248, 224, 0)');
+        mg.addColorStop(1, `rgba(255, 246, 214, ${m.alpha.toFixed(3)})`);
+        ctx.strokeStyle = mg;
+        ctx.lineWidth = 1.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(m.x0, m.y0);
+        ctx.lineTo(m.x1, m.y1);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Stage 2: Turn edge breathing glow (restrained peripheral indicator)
+    if (es.phase !== 'ended' && !isCouple) {
+      const activeColObj = getSeatColorForCurrentMode(es.turn || 1);
+      const eBreath = 0.5 + 0.5 * Math.sin(now * 0.0042);
+      const edgeA = (isVersus ? 0.14 : 0.07) + eBreath * (isVersus ? 0.09 : 0.05);
+      const edgeW = isVersus ? 14 : 10;
+      ctx.save();
+      const lgL = ctx.createLinearGradient(0, 0, edgeW, 0);
+      lgL.addColorStop(0, `rgba(${activeColObj.rgb}, ${edgeA.toFixed(3)})`);
+      lgL.addColorStop(1, `rgba(${activeColObj.rgb}, 0)`);
+      ctx.fillStyle = lgL;
+      ctx.fillRect(0, 0, edgeW, viewH);
+      const lgR = ctx.createLinearGradient(viewW, 0, viewW - edgeW, 0);
+      lgR.addColorStop(0, `rgba(${activeColObj.rgb}, ${edgeA.toFixed(3)})`);
+      lgR.addColorStop(1, `rgba(${activeColObj.rgb}, 0)`);
+      ctx.fillStyle = lgR;
+      ctx.fillRect(viewW - edgeW, 0, edgeW, viewH);
+      ctx.restore();
+    }
+
+    // Stage 2: Top dual-color tug-of-war score bar beneath HUD strip
+    if (!isCouple && st.mode !== 'tutorial') {
+      const s1 = Math.max(0, Number((es.scores && es.scores[1]) || 0));
+      const s2 = Math.max(0, Number((es.scores && es.scores[2]) || 0));
+      const barW = Math.min(260, viewW - 56);
+      const barH = 4;
+      const barX = Math.round((viewW - barW) / 2);
+      const barY = isVersus ? (stripY + 46) : (stripY + 30);
+      const total = s1 + s2;
+      const ratio = total > 0 ? Math.max(0.08, Math.min(0.92, s1 / total)) : 0.5;
+      const p1Rgb = getSeatColorForCurrentMode(1).rgb;
+      const p2Rgb = getSeatColorForCurrentMode(2).rgb;
+      ctx.save();
+      wxUi.roundRectPath(ctx, barX, barY, barW, barH, 2);
+      ctx.fillStyle = isVersus ? 'rgba(255, 255, 255, 0.10)' : 'rgba(92, 82, 70, 0.10)';
+      ctx.fill();
+      ctx.save();
+      wxUi.roundRectPath(ctx, barX, barY, barW, barH, 2);
+      ctx.clip();
+      const splitX = barX + Math.round(barW * ratio);
+      ctx.fillStyle = `rgba(${p1Rgb}, ${isVersus ? 0.86 : 0.78})`;
+      ctx.fillRect(barX, barY, splitX - barX, barH);
+      ctx.fillStyle = `rgba(${p2Rgb}, ${isVersus ? 0.86 : 0.72})`;
+      ctx.fillRect(splitX, barY, barX + barW - splitX, barH);
+      ctx.fillStyle = isVersus ? '#FAF6EE' : '#FFFFFF';
+      ctx.fillRect(splitX - 1, barY, 2, barH);
+      ctx.restore();
+      ctx.restore();
+
+      // Clear single-line solo bonus goal beneath tug-of-war bar
+      if (!isVersus && es.microGoal && es.microGoal.label) {
+        const mgDone = typeof Engine.evaluateMicroGoal === 'function'
+          ? Boolean(Engine.evaluateMicroGoal(es) && Engine.evaluateMicroGoal(es).completed)
+          : false;
+        const mgText = mgDone ? `✓ 已达成加星目标：${es.microGoal.label}` : `✦ 本局目标：${es.microGoal.label}`;
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = wxFont.font(11, mgDone ? 500 : 400);
+        ctx.fillStyle = mgDone ? '#48765C' : '#857A6E';
+        ctx.fillText(mgText, viewW / 2, barY + 15);
+        ctx.restore();
+      }
+    }
+
+    // Solo AI micro-bubble tucked below right HUD (avoids top capsule & toast)
+    if (!isVersus && !isCouple && st.mode !== 'tutorial' && aiChatter && typeof aiChatter.getRenderState === 'function') {
+      const chatSt = aiChatter.getRenderState(now);
+      if (chatSt && chatSt.alpha > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = chatSt.alpha;
+        ctx.font = wxFont.font(11, 400);
+        const tw = typeof ctx.measureText === 'function' ? ctx.measureText(chatSt.text).width : chatSt.text.length * 11;
+        const bw = Math.min(168, Math.max(76, Math.round(tw + 20)));
+        const bh = 22;
+        const bx = viewW - 18 - bw;
+        const by = stripY + 33;
+        wxUi.roundRectPath(ctx, bx, by, bw, bh, 11);
+        ctx.fillStyle = 'rgba(252, 249, 242, 0.92)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(182, 166, 146, 0.34)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.fillStyle = '#5A524A';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(chatSt.text, bx + bw / 2, by + bh / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+
     boardRect = layout.boardRect;
-    // Apply subtle watercolor atmosphere wash when a custom collection theme is active in solo mode
+    // Apply subtle watercolor atmosphere wash (collection theme or Stage 3 chapter tint) in solo mode
     if (!isVersus && !isCouple) {
       const soloTheme = getActiveCollectionTheme();
       if (soloTheme && soloTheme.washRgb) {
@@ -3533,11 +3917,36 @@ function createWeChatApp(options = {}) {
         ctx.fillStyle = tg2;
         ctx.fillRect(0, 0, viewW, viewH);
         ctx.restore();
+      } else if (typeof wxFlavor.getChapterTint === 'function') {
+        const chTint = wxFlavor.getChapterTint(st.stageNum || 1);
+        if (chTint && chTint.rgba) {
+          ctx.save();
+          const cg = ctx.createRadialGradient(viewW * 0.5, viewH * 0.44, 24, viewW * 0.5, viewH * 0.44, viewW * 0.78);
+          cg.addColorStop(0, chTint.rgba);
+          cg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+          ctx.fillStyle = cg;
+          ctx.fillRect(0, 0, viewW, viewH);
+          ctx.restore();
+        }
+      }
+    }
+    // Stage 2: Online-versus subtle board shake (<= 3px / 120ms)
+    let shakeDx = 0;
+    let shakeDy = 0;
+    if (st.boardShake) {
+      const sbDt = now - st.boardShake.born;
+      if (sbDt >= 0 && sbDt < st.boardShake.dur) {
+        const sp = 1 - sbDt / st.boardShake.dur;
+        const amp = st.boardShake.amp * sp;
+        shakeDx = Math.sin(sbDt * 0.14) * amp;
+        shakeDy = Math.cos(sbDt * 0.19) * amp * 0.7;
+      } else {
+        st.boardShake = null;
       }
     }
     const vp = layout.vp || Engine.computeViewportTransform(boardRect.w, boardRect.h);
     ctx.save();
-    ctx.translate(boardRect.x + vp.offsetX, boardRect.y + vp.offsetY);
+    ctx.translate(boardRect.x + vp.offsetX + shakeDx, boardRect.y + vp.offsetY + shakeDy);
     ctx.scale(vp.scale, vp.scale);
 
     // Subtle 8%~12% celestial star-orbit & ring watermark behind the board
@@ -3595,7 +4004,46 @@ function createWeChatApp(options = {}) {
       const col = getSeatColorForCurrentMode(e.owner || 1).rgb;
       const born = st.edgeBorn[`${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`] || 0;
       const p = born === 0 ? 1 : Math.min(1, (now - born) / 180);
-      Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, ${isVersus ? 0.94 : 0.88})`, p, (e.a + 1) * 31 + (e.b + 1) * 17, isVersus ? 2.5 : 2.2);
+      Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, ${isVersus ? 0.86 : 0.74})`, p, (e.a + 1) * 31 + (e.b + 1) * 17, isVersus ? 2.0 : 1.7);
+    }
+
+    // Stage 2: Expanding watercolor shockwave on claim/assimilate
+    if (Array.isArray(st.shockwaves) && st.shockwaves.length > 0) {
+      st.shockwaves = st.shockwaves.filter((sw) => now - sw.born < sw.dur);
+      for (const sw of st.shockwaves) {
+        const p = Math.min(1, (now - sw.born) / sw.dur);
+        const ease = 1 - Math.pow(1 - p, 2.5);
+        const rad = 10 + ease * sw.maxR;
+        const alpha = (1 - p) * (sw.isBig ? 0.46 : 0.34);
+        ctx.save();
+        const sg = ctx.createRadialGradient(sw.x, sw.y, Math.max(2, rad * 0.55), sw.x, sw.y, rad);
+        sg.addColorStop(0, `rgba(${sw.color}, 0)`);
+        sg.addColorStop(0.7, `rgba(${sw.color}, ${(alpha * 0.65).toFixed(3)})`);
+        sg.addColorStop(1, `rgba(${sw.color}, 0)`);
+        ctx.fillStyle = sg;
+        ctx.beginPath(); ctx.arc(sw.x, sw.y, rad, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = `rgba(${sw.color}, ${(alpha * 0.95).toFixed(3)})`;
+        ctx.lineWidth = (sw.isBig ? 2.4 : 1.6) * (1 - p * 0.5);
+        ctx.beginPath(); ctx.arc(sw.x, sw.y, rad * 0.92, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Couple mode rising blush-gold love motes
+    if (Array.isArray(st.loveMotes) && st.loveMotes.length > 0) {
+      st.loveMotes = st.loveMotes.filter((lm) => now - lm.born < lm.life);
+      for (const lm of st.loveMotes) {
+        const dt = (now - lm.born) / 1000;
+        const p = Math.min(1, (now - lm.born) / lm.life);
+        const lx = lm.x + lm.vx * dt + Math.sin(dt * 4.5) * 4;
+        const ly = lm.y + lm.vy * dt;
+        ctx.save();
+        ctx.fillStyle = lm.blush
+          ? `rgba(236, 152, 166, ${((1 - p) * 0.85).toFixed(3)})`
+          : `rgba(246, 212, 138, ${((1 - p) * 0.88).toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(lx, ly, lm.r * (1 - p * 0.3), 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
     }
 
     if (Array.isArray(st.ripples) && st.ripples.length > 0) {
@@ -3636,6 +4084,12 @@ function createWeChatApp(options = {}) {
         if (j !== st.selectedStar && Engine.isValidEdge(es, st.selectedStar, j)) {
           validTargets.add(j);
           const dst = es.stars[j];
+          const closesTri = typeof Engine.findNewTriangles === 'function'
+            ? (Engine.findNewTriangles(es, st.selectedStar, j) || []).length > 0
+            : false;
+          if (closesTri) {
+            drawInsightGlow(ctx, dst, now, activeRgb, isNight);
+          }
           ctx.save(); ctx.setLineDash([2.5, 3]); ctx.strokeStyle = `rgba(${activeRgb}, 0.82)`; ctx.lineWidth = 1.7;
           ctx.beginPath(); ctx.arc(dst.x, dst.y, 20, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
         }
@@ -3652,7 +4106,8 @@ function createWeChatApp(options = {}) {
       ctx.beginPath(); ctx.moveTo(cx - 4, cy - 4); ctx.lineTo(cx + 4, cy + 4); ctx.moveTo(cx + 4, cy - 4); ctx.lineTo(cx - 4, cy + 4); ctx.stroke();
     }
 
-    const starScale = (es.stars || []).length >= 18 ? 0.88 : 1.0;
+    const starCountNow = (es.stars || []).length;
+    const starScale = starCountNow >= 17 ? 0.76 : (starCountNow >= 13 ? 0.82 : 0.86);
     const connectedSet = new Set();
     for (const e of es.edges || []) { connectedSet.add(e.a); connectedSet.add(e.b); }
     let isolatedAlpha = 1;
@@ -3671,6 +4126,7 @@ function createWeChatApp(options = {}) {
       const bounceT = (m && m.mood === 'happy' && m.until > m.startAt)
         ? Math.max(0, Math.min(1, (now - m.startAt) / (m.until - m.startAt)))
         : 0.5;
+      const sx = s.x + starShakeOffset(s.id, now);
       const isIsolatedFade = Boolean(isEndFading && !connectedSet.has(s.id));
       if (isIsolatedFade) { ctx.save(); ctx.globalAlpha = isolatedAlpha; }
       if (s.golden || s.pulsar || s.void || s.twin || s.burst) {
@@ -3679,17 +4135,24 @@ function createWeChatApp(options = {}) {
           : s.void ? '138, 118, 166'
           : s.twin ? '164, 146, 184'
           : '214, 128, 102';
-        drawSoftUnlitStar(ctx, s.x, s.y, 13.5 * starScale, spRgb, {
+        drawSoftUnlitStar(ctx, sx, s.y, 13.5 * starScale, spRgb, {
           isNight, selected: sel, dim: isDim, now, phase: s.phase || 0
         });
       } else if (!isVersus && !isCouple && !sel && !connectedSet.has(s.id) && (!m || m.mood !== 'happy')) {
         // Solo unlit star: low-saturation translucent hollow star mote -> blooms into full chubby star once lit!
         const cObj = modeStarColors[s.id % 4];
-        drawSoftUnlitStar(ctx, s.x, s.y, 13.5 * starScale, `${cObj.r}, ${cObj.g}, ${cObj.b}`, {
+        drawSoftUnlitStar(ctx, sx, s.y, 13.5 * starScale, `${cObj.r}, ${cObj.g}, ${cObj.b}`, {
           isNight: false, selected: false, dim: isDim, now, phase: s.phase || 0
         });
       } else {
-        Renderer.drawChubbyStar(ctx, s.x, s.y, 17.5 * starScale, {
+        // Soft paper halo behind lit star so converging pencil lines never crowd the face
+        ctx.save();
+        ctx.fillStyle = isNight ? 'rgba(20, 27, 45, 0.45)' : 'rgba(250, 246, 238, 0.62)';
+        ctx.beginPath();
+        ctx.arc(sx, s.y, 18.5 * starScale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        Renderer.drawChubbyStar(ctx, sx, s.y, 16.2 * starScale, {
           mood, isNight, t: now, phase: s.phase || 0, bounceT,
           color: sel ? { r: 248, g: 222, b: 132 } : modeStarColors[s.id % 4]
         });
@@ -3706,6 +4169,26 @@ function createWeChatApp(options = {}) {
       ctx.fillText(b.text, Math.max(60, Math.min(292, b.x)), Math.max(20, b.y - 2));
     }
 
+    // Stage 2: Online-versus 0.6s finale slow-mo focus ring
+    if (st.finaleFocus) {
+      const fDt = now - st.finaleFocus.born;
+      if (fDt >= 0 && fDt < st.finaleFocus.dur) {
+        const fp = fDt / st.finaleFocus.dur;
+        const ease = 1 - Math.pow(1 - fp, 3);
+        const fRad = 22 + ease * 84;
+        ctx.save();
+        ctx.strokeStyle = `rgba(${st.finaleFocus.color || '240, 202, 116'}, ${((1 - fp) * 0.78).toFixed(3)})`;
+        ctx.lineWidth = 3.2 * (1 - fp * 0.5);
+        ctx.beginPath(); ctx.arc(st.finaleFocus.x, st.finaleFocus.y, fRad, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = `rgba(255, 244, 206, ${((1 - fp) * 0.55).toFixed(3)})`;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(st.finaleFocus.x, st.finaleFocus.y, fRad * 0.68, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      } else {
+        st.finaleFocus = null;
+      }
+    }
+
     st.popups = st.popups.filter((p) => now - p.born < (p.life || 900));
     for (const p of st.popups) {
       const t = (now - p.born) / (p.life || 900);
@@ -3718,6 +4201,87 @@ function createWeChatApp(options = {}) {
       ctx.restore();
     }
     ctx.restore();
+
+    // Stage 2: Opponent thinking roving orb
+    if (es.phase !== 'ended' && es.turn !== activeSeat && !isCouple && st.mode !== 'tutorial') {
+      const oppCol = getSeatColorForCurrentMode(es.turn || 2).rgb;
+      const orbCx = viewW / 2 + Math.cos(now * 0.0038) * 26;
+      const orbCy = boardRect.y + 16 + Math.sin(now * 0.0076) * 4;
+      ctx.save();
+      const og = ctx.createRadialGradient(orbCx, orbCy, 1, orbCx, orbCy, 11);
+      og.addColorStop(0, `rgba(${oppCol}, 0.72)`);
+      og.addColorStop(0.5, `rgba(${oppCol}, 0.25)`);
+      og.addColorStop(1, `rgba(${oppCol}, 0)`);
+      ctx.fillStyle = og;
+      ctx.beginPath(); ctx.arc(orbCx, orbCy, 11, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = `rgba(${oppCol}, 0.92)`;
+      ctx.beginPath(); ctx.arc(orbCx, orbCy, 2.8, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+
+    // Stage 2: Opponent steal restrained crimson edge vignette
+    if (st.stealVignette) {
+      const svDt = now - st.stealVignette.born;
+      if (svDt >= 0 && svDt < st.stealVignette.dur) {
+        const svP = svDt / st.stealVignette.dur;
+        const svA = Math.sin(svP * Math.PI) * 0.26;
+        ctx.save();
+        const svGrad = ctx.createRadialGradient(viewW * 0.5, viewH * 0.5, Math.min(viewW, viewH) * 0.34, viewW * 0.5, viewH * 0.5, Math.max(viewW, viewH) * 0.74);
+        svGrad.addColorStop(0, 'rgba(188, 66, 62, 0)');
+        svGrad.addColorStop(1, `rgba(188, 66, 62, ${svA.toFixed(3)})`);
+        ctx.fillStyle = svGrad;
+        ctx.fillRect(0, 0, viewW, viewH);
+        ctx.restore();
+      } else {
+        st.stealVignette = null;
+      }
+    }
+
+    // Stage 2: VS Intro ceremony ribbon (~1.8s, non-blocking & tap-to-skip)
+    if (st.vsIntro && now < st.vsIntro.until && !st.modal) {
+      const vDt = now - st.vsIntro.born;
+      const vTotal = Math.max(1, st.vsIntro.until - st.vsIntro.born);
+      const fadeIn = Math.min(1, vDt / 220);
+      const fadeOut = Math.min(1, Math.max(0, (st.vsIntro.until - now) / 340));
+      const vAlpha = Math.min(fadeIn, fadeOut);
+      const slide = (1 - fadeIn) * 14;
+      const boxW = Math.min(276, viewW - 54);
+      const boxH = 82;
+      const bx = Math.round((viewW - boxW) / 2);
+      const by = Math.round(boardRect.y + boardRect.h * 0.36) + slide;
+      ctx.save();
+      ctx.globalAlpha = vAlpha;
+      wxUi.roundRectPath(ctx, bx, by, boxW, boxH, 20);
+      ctx.fillStyle = st.vsIntro.isVersus ? 'rgba(20, 28, 46, 0.88)' : 'rgba(252, 248, 240, 0.92)';
+      ctx.fill();
+      ctx.strokeStyle = st.vsIntro.isVersus ? 'rgba(232, 213, 168, 0.36)' : 'rgba(186, 168, 146, 0.38)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = st.vsIntro.isVersus ? 'rgba(244, 232, 193, 0.78)' : '#8A8075';
+      ctx.font = wxFont.font(11, 400);
+      ctx.fillText(st.vsIntro.title, viewW / 2, by + 22);
+
+      ctx.font = wxFont.font(15.5, 600);
+      ctx.fillStyle = st.vsIntro.p1Color;
+      ctx.textAlign = 'right';
+      ctx.fillText(st.vsIntro.p1Name, viewW / 2 - 22, by + 54);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = st.vsIntro.isVersus ? '#F0CA74' : '#B89B72';
+      ctx.font = wxFont.font(13, 700);
+      ctx.fillText('VS', viewW / 2, by + 54);
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = st.vsIntro.p2Color;
+      ctx.font = wxFont.font(15.5, 600);
+      ctx.fillText(st.vsIntro.p2Name, viewW / 2 + 22, by + 54);
+      ctx.restore();
+    } else if (st.vsIntro && now >= st.vsIntro.until) {
+      st.vsIntro = null;
+    }
 
     if (st.mode === 'streak' && st.nextRival) {
       const liveTotal = (st.totalScore || 0) + (es.commercialScore || 0);
@@ -3742,29 +4306,48 @@ function createWeChatApp(options = {}) {
     );
 
     const coachY = layout.coachY;
+    const soloRivalNames = ['小猫头鹰', '小狐狸', '小刺猬', '小鹿', '小鲸鱼'];
+    const displayOppName = (!isVersus && !isCouple && st.mode !== 'room')
+      ? soloRivalNames[((st.stageNum || 1) - 1) % soloRivalNames.length]
+      : oppName;
     let coachMsg = '';
     if (isEnded) {
-      coachMsg = isCouple ? '星图已温柔绘成' : '本局星图已完成';
+      coachMsg = isCouple ? '星图已温柔绘成' : '本局星图已绘成，正在结算…';
     } else if (isMyTurn && isRollPhase) {
-      coachMsg = st.rollingInFlight ? '正在摇步数…' : '轮到你了 · 轻触摇步数';
+      coachMsg = st.rollingInFlight ? '正在摇步数…' : '轮到你 · 点击下方摇步数';
     } else if (isMyTurn && isDrawPhase) {
-      coachMsg = `请连线 · 剩余 ${safeSteps} 步`;
+      coachMsg = st.selectedStar !== null
+        ? `再点一颗亮环星星完成连线 · 剩 ${safeSteps} 步`
+        : `轮到你 · 连结两颗星（剩 ${safeSteps} 步）`;
     } else if (!isMyTurn && isRollPhase) {
-      coachMsg = `等待 ${oppName} 摇步数…`;
+      coachMsg = `${displayOppName}回合 · 正在摇步数…`;
     } else {
-      coachMsg = `${oppName} 连线中 · 剩 ${safeSteps} 步`;
+      coachMsg = `${displayOppName}连线中 · 剩 ${safeSteps} 步`;
     }
 
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    const coachFont = wxFont.font(14, isMyTurn ? 500 : 400);
+    ctx.font = coachFont;
     ctx.fillStyle = isMyTurn ? inkMain : inkMuted;
-    ctx.font = wxFont.font(14.5, isMyTurn ? 500 : 400);
-    ctx.fillText(coachMsg, viewW / 2, coachY);
+    if (!isEnded) {
+      const turnColHex = getSeatColorForCurrentMode(es.turn || 1).hex;
+      const tw = typeof ctx.measureText === 'function' ? ctx.measureText(coachMsg).width : coachMsg.length * 14;
+      const dotX = viewW / 2 - tw / 2 - 10;
+      ctx.fillStyle = turnColHex;
+      ctx.beginPath();
+      ctx.arc(dotX, coachY, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isMyTurn ? inkMain : inkMuted;
+      ctx.fillText(coachMsg, viewW / 2 + 4, coachY);
+    } else {
+      ctx.fillText(coachMsg, viewW / 2, coachY);
+    }
     ctx.restore();
 
     const orbCanTap = isMyTurn && isRollPhase && !st.rollingInFlight;
-    const orbR = layout.orbR || 38;
+    const orbR = layout.orbR || 32;
     const orbCy = layout.orbCy;
     const orbLabelY = layout.orbLabelY;
     const mySeatCol = getSeatColorForCurrentMode(activeSeat);
@@ -3798,21 +4381,21 @@ function createWeChatApp(options = {}) {
       : (isVersus ? '#FFFFFF' : '#3A3530');
 
     if (isEnded) {
-      wxUi.drawDiePips(ctx, 0, -10, 22, 'done', innerInk);
+      wxUi.drawDiePips(ctx, 0, -8, 19, 'done', innerInk);
     } else if (isMyTurn && isRollPhase) {
-      drawAssetIcon('iconDice', 0, -10, 26, { isNight, color: innerInk });
+      drawAssetIcon('iconDice', 0, -8, 22, { isNight, color: innerInk });
     } else if (isMyTurn && isDrawPhase) {
-      wxUi.drawDiePips(ctx, 0, -10, 22, safeRolled, innerInk);
+      wxUi.drawDiePips(ctx, 0, -8, 19, safeRolled, innerInk);
     } else if (!isMyTurn && isRollPhase) {
-      drawAssetIcon('iconDice', 0, -10, 24, { isNight, color: innerInk });
+      drawAssetIcon('iconDice', 0, -8, 20, { isNight, color: innerInk });
     } else {
-      wxUi.drawDiePips(ctx, 0, -10, 22, safeRolled, innerInk);
+      wxUi.drawDiePips(ctx, 0, -8, 19, safeRolled, innerInk);
     }
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = innerInk;
-    ctx.font = wxFont.font(12, isMyTurn ? 500 : 400);
+    ctx.font = wxFont.font(11, isMyTurn ? 500 : 400);
     let orbLabel = '摇步数';
     if (isEnded) {
       orbLabel = '本局完成';
@@ -3986,6 +4569,7 @@ function createWeChatApp(options = {}) {
         if (data.collection) st.collection = data.collection;
         st.activeRun = null;
         st.pendingNextStage = null;
+        st.consecutiveWins = 0;
         trackEvent('run_end', { runId: st.runId, reachedStage: st.stageNum, totalScore: st.totalScore });
         const rich = buildResultEnrichment(es, {
           mode: 'streak',
@@ -4118,8 +4702,19 @@ function createWeChatApp(options = {}) {
       ctx.font = wxFont.font(13.5, 400);
       const subLine = isCoupleRes
         ? `今夜星光共鸣 ${info.resonanceCount != null ? info.resonanceCount : (st.coupleResonanceCount || 0)} 次`
-        : (info.highlightText || '这步双响真漂亮');
-      ctx.fillText(subLine, viewW / 2, titleY + 28);
+        : (info.starWhisper || info.highlightText || '这步双响真漂亮');
+      if (typeof wxFlavor.drawSpacedText === 'function') {
+        wxFlavor.drawSpacedText(ctx, subLine, viewW / 2, titleY + 28, 1.0);
+      } else {
+        ctx.fillText(subLine, viewW / 2, titleY + 28);
+      }
+      // Stage 3: 1-3 star rating on solo result postcard
+      if (!isCoupleRes && !isVersusRes && info.starRating > 0) {
+        const starStr = '★'.repeat(Math.min(3, info.starRating)) + '☆'.repeat(Math.max(0, 3 - info.starRating));
+        ctx.fillStyle = '#D99B48';
+        ctx.font = wxFont.font(13, 500);
+        ctx.fillText(starStr, viewW / 2, titleY + 50);
+      }
 
       ctx.fillStyle = '#8A8279';
       ctx.font = wxFont.font(11.5, 400);
@@ -5248,6 +5843,26 @@ function createWeChatApp(options = {}) {
 
     renderModal(now);
 
+    // 200ms storybook fade transition on screen/modal change (skip pause)
+    const curViewKey = `${st.screen}|${st.modal || 'none'}`;
+    if (curViewKey !== st.lastViewKey) {
+      const involvesPause = st.lastViewKey.endsWith('|pause') || curViewKey.endsWith('|pause');
+      st.lastViewKey = curViewKey;
+      if (!involvesPause) st.viewFadeAt = now;
+    }
+    if (st.viewFadeAt > 0) {
+      const fDt = now - st.viewFadeAt;
+      if (fDt >= 0 && fDt < VIEW_FADE_MS) {
+        const fa = (1 - fDt / VIEW_FADE_MS) * 0.24;
+        ctx.save();
+        ctx.fillStyle = isNight ? `rgba(14, 20, 32, ${fa.toFixed(3)})` : `rgba(250, 246, 238, ${fa.toFixed(3)})`;
+        ctx.fillRect(0, 0, viewW, viewH);
+        ctx.restore();
+      } else {
+        st.viewFadeAt = 0;
+      }
+    }
+
     if (st.editingNickname && st.editingNickname.active) {
       renderNicknameKeyboardOverlay(isNight);
     }
@@ -5393,6 +6008,7 @@ function createWeChatApp(options = {}) {
 
   function handleTouchStart(x, y) {
     if (typeof audio.startAmbient === 'function') audio.startAmbient();
+    if (st.vsIntro) st.vsIntro = null;
     // 1. Always check active top UI/modal hits first
     const hit = hits.hitTest(x, y);
     if (hit) {
@@ -5457,6 +6073,7 @@ function createWeChatApp(options = {}) {
         }
         const target = es.stars[sHit];
         if (target) {
+          st.shakeStar = { id: sHit, born: Date.now(), dur: STAR_SHAKE_MS };
           st.bubbles = [{ x: target.x, y: target.y - 22, text: '这两颗星暂时连不上', born: Date.now(), life: 1400 }];
         }
         audio.cancel();

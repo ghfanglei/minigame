@@ -221,6 +221,7 @@ test('wx-minigame package sync meets 2.2MB budget and preserves required project
     'src/wx-app.js',
     'src/wx-ui.js',
     'src/wx-audio.js',
+    'src/wx-flavor.js',
     'src/wx-share.js',
     'src/wx-transport.js',
     'src/wx-room-socket.js',
@@ -232,9 +233,7 @@ test('wx-minigame package sync meets 2.2MB budget and preserves required project
     'shared/collection-catalog.js',
     'shared/adapter.js',
     'shared/ad-manager.js',
-    'shared/watercolor-renderer.js',
-    'assets/icon-144.png',
-    'assets/icon-512.png'
+    'shared/watercolor-renderer.js'
   ];
   for (const rel of required) {
     assert.equal(fs.existsSync(path.join(wxRoot, rel)), true, `Missing required wx file: ${rel}`);
