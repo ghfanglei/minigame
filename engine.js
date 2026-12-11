@@ -56,32 +56,38 @@
     return FALLBACK_SCORE_RULES;
   }
 
-  function getStreakStageProfile(stageNum, seed) {
+  function getStreakStageProfile(stageNum, seed, opts) {
     if (StreakConfig && typeof StreakConfig.getStageProfile === 'function') {
-      return StreakConfig.getStageProfile(stageNum, seed);
+      return StreakConfig.getStageProfile(stageNum, seed, opts);
     }
     if (typeof globalThis !== 'undefined' && globalThis.ThirdStarStreakConfig && typeof globalThis.ThirdStarStreakConfig.getStageProfile === 'function') {
-      return globalThis.ThirdStarStreakConfig.getStageProfile(stageNum, seed);
+      return globalThis.ThirdStarStreakConfig.getStageProfile(stageNum, seed, opts);
     }
     const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
-    const aiTier = stage <= 2 ? 1 : stage <= 4 ? 2 : stage <= 7 ? 3 : 4;
+    const consecutiveWins = opts && typeof opts.consecutiveWins === 'number' ? opts.consecutiveWins : 0;
+    const baseTier = stage <= 2 ? 1 : stage <= 4 ? 2 : stage <= 7 ? 3 : stage <= 11 ? 4 : 5;
+    const aiTier = consecutiveWins >= 2 && baseTier < 5 ? baseTier + 1 : baseTier;
     return {
       stage,
       aiTier,
-      key: stage <= 2 ? 'glimmer' : stage <= 4 ? 'starlight' : stage <= 7 ? 'star' : 'nebula',
-      name: stage <= 2 ? '微光' : stage <= 4 ? '星芒' : stage <= 7 ? '恒星' : '星云',
-      aiLevel: stage <= 2 ? 0.65 : stage <= 4 ? 0.82 : stage <= 7 ? 0.93 : 1.0,
-      randomFlawRate: stage <= 2 ? 0.15 : 0.0,
-      searchDepth: stage <= 4 ? 1 : stage <= 7 ? 2 : 3,
-      starCount: stage === 1 ? 8 : stage === 2 ? 9 : stage === 3 ? 10 : stage === 4 ? 11 : stage <= 7 ? 13 : 15,
-      mechanisms: [],
-      mechanismLabels: [],
-      goldenCount: stage >= 3 ? 1 : 0,
-      pulsarCount: stage >= 4 ? 1 : 0,
+      baseAiTier: baseTier,
+      dynamicBoosted: aiTier > baseTier,
+      key: baseTier === 1 ? 'glimmer' : baseTier === 2 ? 'starlight' : baseTier === 3 ? 'star' : baseTier === 4 ? 'nebula' : 'cosmos',
+      name: baseTier === 1 ? '微光' : baseTier === 2 ? '星芒' : baseTier === 3 ? '恒星' : baseTier === 4 ? '星云' : '星海',
+      aiLevel: aiTier === 1 ? 0.88 : aiTier === 2 ? 0.92 : aiTier === 3 ? 0.96 : 1.0,
+      randomFlawRate: 0.0,
+      searchDepth: aiTier <= 3 ? 2 : 3,
+      starCount: stage <= 3 ? 12 : stage === 4 ? 13 : stage <= 7 ? 14 : Math.min(20, 15 + Math.floor((stage - 8) / 2)),
+      preset: stage === 1 ? 'paper_boat' : null,
+      microGoal: { id: 'lead_margin', type: 'lead_margin', target: 3, label: '领先 3 分收官', stardustReward: 2, scoreBonus: 150 },
+      mechanisms: stage === 1 ? ['golden', 'pulsar'] : [],
+      mechanismLabels: stage === 1 ? ['曜金双倍星', '双环脉冲星'] : [],
+      goldenCount: stage === 1 ? 1 : (stage >= 3 ? 1 : 0),
+      pulsarCount: stage === 1 ? 1 : (stage >= 4 ? 1 : 0),
       voidCount: stage >= 6 ? 1 : 0,
       twinCount: 0,
       burstCount: 0,
-      darkCount: stage >= 5 ? 1 : 0,
+      darkCount: stage >= 5 ? (stage >= 12 ? 3 : stage >= 8 ? 2 : 1) : 0,
       nebulaBonus: stage >= 6 ? 3 : 0,
       allowReroll: stage >= 2,
       allowBank: stage >= 3
@@ -327,6 +333,30 @@
       [0.14, 0.43], [0.33, 0.41], [0.68, 0.41], [0.86, 0.43],
       [0.26, 0.58], [0.45, 0.59], [0.63, 0.58], [0.77, 0.61],
       [0.35, 0.74], [0.56, 0.74], [0.49, 0.87], [0.20, 0.78]
+    ],
+    paper_boat: [
+      [0.33, 0.14], [0.69, 0.15],
+      [0.14, 0.34], [0.49, 0.32], [0.86, 0.36],
+      [0.25, 0.55], [0.73, 0.54],
+      [0.15, 0.74], [0.51, 0.68], [0.85, 0.75],
+      [0.34, 0.87], [0.68, 0.86]
+    ],
+    kite: [
+      [0.50, 0.13],
+      [0.18, 0.26], [0.82, 0.27],
+      [0.41, 0.37], [0.65, 0.42],
+      [0.13, 0.53], [0.87, 0.54],
+      [0.33, 0.64], [0.67, 0.66],
+      [0.21, 0.81], [0.79, 0.81],
+      [0.50, 0.88]
+    ],
+    shell: [
+      [0.35, 0.14], [0.67, 0.15],
+      [0.15, 0.30], [0.85, 0.31],
+      [0.38, 0.39], [0.64, 0.41],
+      [0.14, 0.57], [0.86, 0.58],
+      [0.34, 0.65], [0.66, 0.64],
+      [0.25, 0.85], [0.75, 0.84]
     ]
   };
 
@@ -675,7 +705,7 @@
 
     const A = stars[i];
     const B = stars[j];
-    const clearR = Math.max(15, Math.min(CANONICAL_W, CANONICAL_H) * 0.038);
+    const clearR = Math.max(22, Math.min(CANONICAL_W, CANONICAL_H) * 0.062);
 
     for (let k = 0; k < stars.length; k++) {
       if (k === i || k === j) continue;
@@ -818,7 +848,7 @@
 
     if (mode === 'streak') {
       const stageNum = Math.max(1, Math.floor(Number(opts.stageNum) || 1));
-      const profile = getStreakStageProfile(stageNum, opts.seed);
+      const profile = getStreakStageProfile(stageNum, opts.seed, { consecutiveWins: opts.consecutiveWins });
       return {
         isMulti: false,
         id: stageNum - 1,
@@ -838,7 +868,9 @@
         allowReroll: profile.allowReroll,
         allowBank: profile.allowBank,
         nebulaBonus: profile.nebulaBonus || 0,
-        aiTier: profile.aiTier || (stageNum <= 2 ? 1 : stageNum <= 4 ? 2 : stageNum <= 7 ? 3 : 4),
+        aiTier: profile.aiTier || (stageNum <= 2 ? 1 : stageNum <= 4 ? 2 : stageNum <= 7 ? 3 : stageNum <= 11 ? 4 : 5),
+        baseAiTier: profile.baseAiTier || profile.aiTier || 1,
+        dynamicBoosted: Boolean(profile.dynamicBoosted),
         aiProfile: profile.aiProfile ? Object.assign({}, profile.aiProfile) : null,
         aiLevel: profile.aiLevel,
         randomFlawRate: profile.randomFlawRate,
@@ -846,7 +878,8 @@
         thinkDelayMs: profile.thinkDelayMs || 500,
         mechanisms: profile.mechanisms || [],
         mechanismLabels: profile.mechanismLabels || [],
-        preset: null,
+        microGoal: profile.microGoal ? Object.assign({}, profile.microGoal) : null,
+        preset: profile.preset || null,
         intro: null
       };
     }
@@ -926,7 +959,7 @@
       : Math.max(0, Math.min(STAGES.length - 1, Number(opts.stageIdx ?? (mode === 'challenge' ? 2 : 0)) || 0));
     const stageNum = mode === 'streak' ? Math.max(1, Math.floor(Number(opts.stageNum) || 1)) : 1;
 
-    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep, roomMode: opts.roomMode });
+    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep, roomMode: opts.roomMode, consecutiveWins: opts.consecutiveWins });
     const presetKey = isMulti ? config.presetKey : null;
 
     if (mode === 'tutorial') {
@@ -1025,19 +1058,28 @@
     const rng = mulberry32(seed);
     const w = CANONICAL_W;
     const h = CANONICAL_H;
-    const padX = w * 0.11;
-    const padTop = h * 0.09;
-    const padBot = h * 0.12;
+    const padX = w * 0.075;
+    const padTop = h * 0.055;
+    const padBot = h * 0.065;
     const uw = w - padX * 2;
     const uh = h - padTop - padBot;
 
     const darkStars = [];
     if (config.darkCount > 0) {
-      darkStars.push({
-        x: w * (0.48 + (rng() - 0.5) * 0.06),
-        y: h * (0.47 + (rng() - 0.5) * 0.06),
-        r: Math.min(uw, uh) * 0.085
-      });
+      const darkAnchors = [
+        [0.48, 0.47],
+        [0.32, 0.34],
+        [0.66, 0.62]
+      ];
+      const darkRadius = Math.min(uw, uh) * (config.darkCount >= 2 ? 0.072 : 0.085);
+      for (let di = 0; di < Math.min(3, config.darkCount); di++) {
+        const anchor = darkAnchors[di];
+        darkStars.push({
+          x: w * (anchor[0] + (rng() - 0.5) * 0.06),
+          y: h * (anchor[1] + (rng() - 0.5) * 0.06),
+          r: darkRadius
+        });
+      }
     }
 
     const stars = [];
@@ -1072,44 +1114,205 @@
       });
     } else {
       const target = config.starCount;
+      const idealSpacing = Math.sqrt((uw * uh) / Math.max(1, target));
       const minD = isMulti
-        ? config.minD
-        : Math.min(uw, uh) * (target <= 9 ? 0.27 : target <= 12 ? 0.22 : 0.185);
-      const maxTries = isMulti ? 6000 : 2500;
-      const maxPasses = isMulti ? 8 : 1;
+        ? Math.max(config.minD || 58, idealSpacing * 0.66)
+        : Math.max(52, idealSpacing * 0.70);
 
-      for (let pass = 0; pass < maxPasses && stars.length < target; pass++) {
-        if (pass > 0) stars.length = 0;
-        let tries = 0;
-        while (stars.length < target && tries < maxTries) {
-          tries++;
-          const x = padX + rng() * uw;
-          const y = padTop + rng() * uh;
-          if (darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 22)) continue;
-          if (stars.some(s => Math.hypot(s.x - x, s.y - y) < minD)) continue;
+      // Rotate across 4 organic constellation composition styles so every board has a fresh silhouette
+      const layoutStyle = Math.floor(rng() * 4);
+      const cxMid = padX + uw * 0.5;
+      const cyMid = padTop + uh * 0.5;
 
-          let col = false;
-          if (tries < 1800) {
-            for (let a = 0; a < stars.length && !col; a++) {
-              for (let b = a + 1; b < stars.length; b++) {
-                const area2 = Math.abs(cross(stars[a], stars[b], { x, y }));
-                if (area2 / dist(stars[a], stars[b]) < 16) {
-                  col = true;
-                  break;
+      if (layoutStyle === 1 && target >= 10) {
+        // Style 1: Celestial Orbit Ring (outer ring + airy inner core)
+        const outerN = Math.max(6, Math.round(target * 0.62));
+        const innerN = target - outerN;
+        const rot0 = rng() * Math.PI * 2;
+        for (let i = 0; i < outerN && stars.length < target; i++) {
+          const ang = rot0 + (i / outerN) * Math.PI * 2 + (rng() - 0.5) * 0.24;
+          const rx = uw * (0.40 + rng() * 0.08);
+          const ry = uh * (0.41 + rng() * 0.08);
+          const x = Math.max(padX, Math.min(padX + uw, cxMid + Math.cos(ang) * rx));
+          const y = Math.max(padTop, Math.min(padTop + uh, cyMid + Math.sin(ang) * ry));
+          if (!darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 22)) {
+            stars.push({ id: stars.length, x, y, golden: false, pulsar: false, pulsarUsed: false, phase: rng() * 6.28 });
+          }
+        }
+        for (let i = 0; i < innerN && stars.length < target; i++) {
+          const ang = rot0 + 0.5 + (i / Math.max(1, innerN)) * Math.PI * 2 + (rng() - 0.5) * 0.45;
+          const rx = uw * (0.14 + rng() * 0.12);
+          const ry = uh * (0.14 + rng() * 0.14);
+          const x = Math.max(padX, Math.min(padX + uw, cxMid + Math.cos(ang) * rx));
+          const y = Math.max(padTop, Math.min(padTop + uh, cyMid + Math.sin(ang) * ry));
+          if (!darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 22)) {
+            stars.push({ id: stars.length, x, y, golden: false, pulsar: false, pulsarUsed: false, phase: rng() * 6.28 });
+          }
+        }
+      } else if (layoutStyle === 2 && target >= 10) {
+        // Style 2: Twin Islands + Bridge (two lush clusters joined by central bridge stars)
+        const flip = rng() < 0.5 ? 1 : -1;
+        const c1 = { x: cxMid - flip * uw * 0.20, y: cyMid - uh * 0.24 };
+        const c2 = { x: cxMid + flip * uw * 0.20, y: cyMid + uh * 0.24 };
+        const bridgeN = Math.max(2, Math.round(target * 0.22));
+        const clusterN = Math.floor((target - bridgeN) / 2);
+        const spawnNear = (center, spreadX, spreadY, count) => {
+          for (let i = 0; i < count && stars.length < target; i++) {
+            for (let att = 0; att < 24; att++) {
+              const ang = (i / Math.max(1, count)) * Math.PI * 2 + rng() * 1.1;
+              const rad = 0.28 + rng() * 0.72;
+              const x = Math.max(padX, Math.min(padX + uw, center.x + Math.cos(ang) * spreadX * rad));
+              const y = Math.max(padTop, Math.min(padTop + uh, center.y + Math.sin(ang) * spreadY * rad));
+              if (darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 22)) continue;
+              if (stars.some(s => Math.hypot(s.x - x, s.y - y) < minD * 0.68)) continue;
+              stars.push({ id: stars.length, x, y, golden: false, pulsar: false, pulsarUsed: false, phase: rng() * 6.28 });
+              break;
+            }
+          }
+        };
+        spawnNear(c1, uw * 0.28, uh * 0.23, clusterN);
+        spawnNear(c2, uw * 0.28, uh * 0.23, target - bridgeN - clusterN);
+        spawnNear({ x: cxMid, y: cyMid }, uw * 0.26, uh * 0.16, bridgeN);
+      } else if (layoutStyle === 3 && target >= 10) {
+        // Style 3: Sweeping Crescent Galaxy (curved diagonal ribbon + flanking stars)
+        const flip = rng() < 0.5 ? 1 : -1;
+        for (let i = 0; i < target; i++) {
+          const t = (i + 0.5) / target;
+          const baseY = padTop + t * uh;
+          const curveX = cxMid + flip * Math.sin(t * Math.PI) * uw * 0.26 + ((i % 2 === 0 ? 1 : -1) * uw * (0.14 + rng() * 0.16));
+          const x = Math.max(padX, Math.min(padX + uw, curveX + (rng() - 0.5) * 24));
+          const y = Math.max(padTop, Math.min(padTop + uh, baseY + (rng() - 0.5) * 26));
+          if (!darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 22)) {
+            stars.push({ id: stars.length, x, y, golden: false, pulsar: false, pulsarUsed: false, phase: rng() * 6.28 });
+          }
+        }
+      } else {
+        // Style 0: Stratified jittered grid initialization for airy, even full-board coverage
+        const aspect = uw / Math.max(1, uh);
+        const cols = Math.max(2, Math.round(Math.sqrt(target * aspect)));
+        const rows = Math.max(2, Math.ceil(target / cols));
+        const cells = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            cells.push([c, r]);
+          }
+        }
+        for (let i = cells.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1));
+          const tmp = cells[i];
+          cells[i] = cells[j];
+          cells[j] = tmp;
+        }
+        const cellW = uw / cols;
+        const cellH = uh / rows;
+
+        for (let idx = 0; idx < cells.length && stars.length < target; idx++) {
+          const [c, r] = cells[idx];
+          let placed = false;
+          for (let attempt = 0; attempt < 18 && !placed; attempt++) {
+            const x = padX + (c + 0.18 + rng() * 0.64) * cellW;
+            const y = padTop + (r + 0.18 + rng() * 0.64) * cellH;
+            if (darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 24)) continue;
+            if (stars.some(s => Math.hypot(s.x - x, s.y - y) < minD * 0.72)) continue;
+            stars.push({
+              id: stars.length,
+              x,
+              y,
+              golden: false,
+              pulsar: false,
+              pulsarUsed: false,
+              phase: rng() * 6.28
+            });
+            placed = true;
+          }
+        }
+      }
+
+      // Fill any remaining stars if darkStars blocked a cell
+      let fallbackTries = 0;
+      while (stars.length < target && fallbackTries++ < 2500) {
+        const x = padX + rng() * uw;
+        const y = padTop + rng() * uh;
+        if (darkStars.some(d => Math.hypot(d.x - x, d.y - y) < d.r + 22)) continue;
+        if (stars.some(s => Math.hypot(s.x - x, s.y - y) < minD * 0.78)) continue;
+        stars.push({
+          id: stars.length,
+          x,
+          y,
+          golden: false,
+          pulsar: false,
+          pulsarUsed: false,
+          phase: rng() * 6.28
+        });
+      }
+
+      // Soft repulsion + anti-sliver relaxation (14 passes) to eliminate clumping and needle-thin triangles
+      const desiredD = Math.max(minD, idealSpacing * 0.84);
+      const minX = padX, maxX = padX + uw;
+      const minY = padTop, maxY = padTop + uh;
+      for (let iter = 0; iter < 14; iter++) {
+        const fx = new Array(stars.length).fill(0);
+        const fy = new Array(stars.length).fill(0);
+        // Pairwise repulsion
+        for (let i = 0; i < stars.length; i++) {
+          for (let j = i + 1; j < stars.length; j++) {
+            const dx = stars[j].x - stars[i].x;
+            const dy = stars[j].y - stars[i].y;
+            const d = Math.hypot(dx, dy) || 0.01;
+            if (d < desiredD) {
+              const push = (desiredD - d) * 0.32;
+              const ux = dx / d;
+              const uy = dy / d;
+              fx[i] -= ux * push;
+              fy[i] -= uy * push;
+              fx[j] += ux * push;
+              fy[j] += uy * push;
+            }
+          }
+        }
+        // Dark-star clearance repulsion
+        for (let i = 0; i < stars.length; i++) {
+          for (const dStar of darkStars) {
+            const dx = stars[i].x - dStar.x;
+            const dy = stars[i].y - dStar.y;
+            const d = Math.hypot(dx, dy) || 0.01;
+            const clearD = dStar.r + 26;
+            if (d < clearD) {
+              const push = (clearD - d) * 0.45;
+              fx[i] += (dx / d) * push;
+              fy[i] += (dy / d) * push;
+            }
+          }
+        }
+        // Anti-sliver collinearity push: keep any middle star >= 26px away from nearby segments
+        if (iter >= 4) {
+          for (let a = 0; a < stars.length; a++) {
+            for (let b = a + 1; b < stars.length; b++) {
+              const segLen = dist(stars[a], stars[b]);
+              if (segLen < 1 || segLen > desiredD * 2.3) continue;
+              const vx = stars[b].x - stars[a].x;
+              const vy = stars[b].y - stars[a].y;
+              const nx = -vy / segLen;
+              const ny = vx / segLen;
+              for (let c = 0; c < stars.length; c++) {
+                if (c === a || c === b) continue;
+                const t = ((stars[c].x - stars[a].x) * vx + (stars[c].y - stars[a].y) * vy) / (segLen * segLen);
+                if (t <= 0.08 || t >= 0.92) continue;
+                const signedDist = (stars[c].x - stars[a].x) * nx + (stars[c].y - stars[a].y) * ny;
+                const absDist = Math.abs(signedDist);
+                if (absDist < 34) {
+                  const sign = signedDist >= 0 ? 1 : -1;
+                  const push = (34 - absDist) * 0.26;
+                  fx[c] += nx * sign * push;
+                  fy[c] += ny * sign * push;
                 }
               }
             }
           }
-          if (col) continue;
-          stars.push({
-            id: stars.length,
-            x,
-            y,
-            golden: false,
-            pulsar: false,
-            pulsarUsed: false,
-            phase: rng() * 6.28
-          });
+        }
+        for (let i = 0; i < stars.length; i++) {
+          stars[i].x = Math.max(minX, Math.min(maxX, stars[i].x + fx[i]));
+          stars[i].y = Math.max(minY, Math.min(maxY, stars[i].y + fy[i]));
         }
       }
     }
@@ -1242,8 +1445,14 @@
       turnTriCount: 0,
       commercialScore: 0,
       winBonusAwarded: 0,
+      schemaVersion: 2,
       playerTrisCount: 0,
+      playerDoubleStrikeCount: 0,
       assimilatedCount: 0,
+      microGoal: config.microGoal ? Object.assign({}, config.microGoal) : null,
+      microGoalCompleted: false,
+      microGoalStardustReward: 0,
+      starRating: 0,
       rewindsUsed: 0,
       _openingRolled: false,
       _rewindCheckpoint: null,
@@ -1377,6 +1586,32 @@
       const winBonus = getScoreRules().calcWinBonus(state.stageNum || 1);
       state.winBonusAwarded = winBonus;
       state.commercialScore = (state.commercialScore || 0) + winBonus;
+    }
+
+    if (state.mode === 'streak') {
+      const mg = state.microGoal || (state.config && state.config.microGoal) || null;
+      const p1 = state.scores[1] || 0;
+      const p2 = state.scores[2] || 0;
+      const margin = p1 - p2;
+      let mgDone = false;
+      if (mg) {
+        if (mg.type === 'double_strike') {
+          mgDone = (state.playerDoubleStrikeCount || 0) >= (mg.target || 1);
+        } else if (mg.type === 'lead_margin') {
+          mgDone = state.winner === 1 && margin >= (mg.target || 3);
+        } else if (mg.type === 'assimilate') {
+          mgDone = (state.assimilatedCount || 0) >= (mg.target || 1);
+        }
+      }
+      state.microGoalCompleted = mgDone;
+      state.microGoalStardustReward = mgDone && mg ? (mg.stardustReward || 2) : 0;
+      let starsEarned = 0;
+      if (state.winner === 1) {
+        starsEarned = 1;
+        if (margin >= 3) starsEarned++;
+        if (mgDone) starsEarned++;
+      }
+      state.starRating = starsEarned;
     }
 
     return state;
@@ -1532,15 +1767,6 @@
       let raw = nextFairDie(state, seat);
       if (state.mode === 'tutorial') {
         raw = 1;
-      } else if (state.mode === 'streak' && state.stageNum === 1 && seat === 1 && !state._openingRolled) {
-        state._openingRolled = true;
-        raw = (raw % 2 === 0) ? 4 : 3;
-      } else if (state.mode === 'streak' && seat === 2) {
-        if (state.stageNum === 1) {
-          raw = (raw % 2) + 1;
-        } else if (state.stageNum === 2) {
-          raw = (raw % 3) + 1;
-        }
       }
       const banked = (state.banked && state.banked[seat]) || 0;
       state.banked[seat] = 0;
@@ -1717,6 +1943,9 @@
           state.stepsLeft += bonusSteps;
         }
 
+        if (seat === 1 && claimedTriangles.length >= 2) {
+          state.playerDoubleStrikeCount = (state.playerDoubleStrikeCount || 0) + 1;
+        }
         // Combo bonus: 2+ triangles in the same turn grant +1 extra point per triangle
         state.turnCombo = (state.turnCombo || 0) + claimedTriangles.length;
         if (state.turnCombo >= 2) {
@@ -2036,16 +2265,22 @@
       ? state.config.aiTier
       : 0;
 
+    if (cfgTier >= 5) {
+      return {
+        tier: 5, beamWidth: 18, minimaxWidth: 14, useBridgeLookahead: true, useEndgamePressure: true,
+        minimaxWeight: 1.5, feedPenaltyWeight: 26.0, assimWeight: 1.9, blockWeight: 2.3, flawRate: 0.0, tieEpsilon: 0.0, exactEndgameLimit: 8
+      };
+    }
     if (cfgTier === 4 || effectiveSkill >= 0.96) {
       return {
-        tier: 4, beamWidth: 10, minimaxWidth: 8, useBridgeLookahead: true, useEndgamePressure: true,
-        minimaxWeight: 0.95, feedPenaltyWeight: 18.0, assimWeight: 1.35, blockWeight: 1.5, flawRate: 0.0, tieEpsilon: 0.2
+        tier: 4, beamWidth: 16, minimaxWidth: 12, useBridgeLookahead: true, useEndgamePressure: true,
+        minimaxWeight: 1.35, feedPenaltyWeight: 24.5, assimWeight: 1.8, blockWeight: 2.1, flawRate: 0.0, tieEpsilon: 0.03, exactEndgameLimit: 7
       };
     }
     if (cfgTier === 3 || effectiveSkill >= 0.86) {
       return {
-        tier: 3, beamWidth: 8, minimaxWidth: 0, useBridgeLookahead: true, useEndgamePressure: true,
-        minimaxWeight: 0, feedPenaltyWeight: 16.0, assimWeight: 1.25, blockWeight: 1.35, flawRate: 0.0, tieEpsilon: 0.3
+        tier: 3, beamWidth: 14, minimaxWidth: 10, useBridgeLookahead: true, useEndgamePressure: true,
+        minimaxWeight: 1.15, feedPenaltyWeight: 22.0, assimWeight: 1.6, blockWeight: 1.85, flawRate: 0.0, tieEpsilon: 0.08, exactEndgameLimit: 5
       };
     }
     if (cfgTier === 2 || effectiveSkill >= 0.72) {
@@ -2070,6 +2305,7 @@
   function evalOpponentBestReply(stars, adj, validMoves, triangles, oppSeat, threshold, n) {
     let best1 = 0;
     let best2 = 0;
+    let best3 = 0;
     for (let i = 0; i < validMoves.length; i++) {
       const u = validMoves[i][0];
       const v = validMoves[i][1];
@@ -2086,16 +2322,128 @@
       }
       const comboBonus = tris.length >= 2 ? (tris.length - 1) : 0;
       const assim = evalAssimilationFast(triangles, tris, oppSeat, threshold);
-      const val = pts + comboBonus + assim.swing + (hasVoid ? 1.8 : 0) + (bonusSteps > 0 ? 1.4 : 0);
+      const val = pts + comboBonus + assim.swing + (hasVoid ? 2.0 : 0) + (bonusSteps > 0 ? 1.8 : 0);
 
       if (val > best1) {
+        best3 = best2;
         best2 = best1;
         best1 = val;
       } else if (val > best2) {
+        best3 = best2;
         best2 = val;
+      } else if (val > best3) {
+        best3 = val;
       }
     }
-    return best1 + 0.35 * best2;
+    return best1 + 0.52 * best2 + 0.22 * best3;
+  }
+
+  function solveEndgameExact(stars, adj, moves, triangles, curSeat, oppSeat, stepsLeft, threshold, n, maxNodes) {
+    let nodes = 0;
+    const AVG_NEXT_STEPS = 3;
+
+    function negamax(cAdj, cMoves, cTris, actor, other, sLeft, alpha, beta) {
+      if (cMoves.length === 0) return 0;
+      if (++nodes > maxNodes) return 0;
+
+      // Order scoring moves first for aggressive alpha-beta pruning
+      const scored = new Array(cMoves.length);
+      for (let i = 0; i < cMoves.length; i++) {
+        const u = cMoves[i][0], v = cMoves[i][1];
+        const newTris = findNewTrianglesFast(stars, cAdj, n, u, v);
+        let pts = 0;
+        let bonusSteps = 0;
+        let hasVoid = false;
+        for (let t = 0; t < newTris.length; t++) {
+          pts += newTris[t].points;
+          bonusSteps += newTris[t].pulsarCount;
+          if (newTris[t].hasVoid) hasVoid = true;
+        }
+        const assim = newTris.length > 0 ? evalAssimilationFast(cTris, newTris, actor, threshold) : { swing: 0 };
+        const gain = pts + (newTris.length >= 2 ? (newTris.length - 1) : 0) + assim.swing + (hasVoid ? 1.5 : 0);
+        scored[i] = { u, v, newTris, gain, bonusSteps };
+      }
+      scored.sort((a, b) => b.gain - a.gain);
+
+      let bestVal = -1e9;
+      for (let i = 0; i < scored.length; i++) {
+        const mv = scored[i];
+        cAdj[mv.u * n + mv.v] = 1;
+        cAdj[mv.v * n + mv.u] = 1;
+        const nextMoves = filterMovesAfterEdge(stars, cMoves, mv.u, mv.v);
+        const nextTris = mv.newTris.length > 0
+          ? buildNextTrianglesFast(cTris, mv.newTris, actor, threshold)
+          : cTris;
+        const nextSteps = sLeft - 1 + mv.bonusSteps;
+
+        let val;
+        if (nextMoves.length === 0) {
+          val = mv.gain;
+        } else if (nextSteps >= 1) {
+          val = mv.gain + negamax(cAdj, nextMoves, nextTris, actor, other, nextSteps, alpha - mv.gain, beta - mv.gain);
+        } else {
+          val = mv.gain - negamax(cAdj, nextMoves, nextTris, other, actor, AVG_NEXT_STEPS, -beta + mv.gain, -alpha + mv.gain);
+        }
+
+        cAdj[mv.u * n + mv.v] = 0;
+        cAdj[mv.v * n + mv.u] = 0;
+
+        if (val > bestVal) bestVal = val;
+        if (val > alpha) alpha = val;
+        if (alpha >= beta || nodes > maxNodes) break;
+      }
+      return bestVal;
+    }
+
+    let bestMove = null;
+    let bestScore = -1e9;
+    let alpha = -1e9;
+    const beta = 1e9;
+
+    // Order root moves
+    const rootScored = moves.map(m => {
+      const nt = findNewTrianglesFast(stars, adj, n, m[0], m[1]);
+      let pts = 0, bonusSteps = 0, hasVoid = false;
+      for (let t = 0; t < nt.length; t++) {
+        pts += nt[t].points;
+        bonusSteps += nt[t].pulsarCount;
+        if (nt[t].hasVoid) hasVoid = true;
+      }
+      const assim = nt.length > 0 ? evalAssimilationFast(triangles, nt, curSeat, threshold) : { swing: 0 };
+      return { u: m[0], v: m[1], newTris: nt, gain: pts + (nt.length >= 2 ? (nt.length - 1) : 0) + assim.swing + (hasVoid ? 1.5 : 0), bonusSteps };
+    });
+    rootScored.sort((a, b) => b.gain - a.gain);
+
+    for (let i = 0; i < rootScored.length; i++) {
+      const mv = rootScored[i];
+      adj[mv.u * n + mv.v] = 1;
+      adj[mv.v * n + mv.u] = 1;
+      const nextMoves = filterMovesAfterEdge(stars, moves, mv.u, mv.v);
+      const nextTris = mv.newTris.length > 0
+        ? buildNextTrianglesFast(triangles, mv.newTris, curSeat, threshold)
+        : triangles;
+      const nextSteps = stepsLeft - 1 + mv.bonusSteps;
+
+      let val;
+      if (nextMoves.length === 0) {
+        val = mv.gain;
+      } else if (nextSteps >= 1) {
+        val = mv.gain + negamax(adj, nextMoves, nextTris, curSeat, oppSeat, nextSteps, alpha - mv.gain, beta - mv.gain);
+      } else {
+        val = mv.gain - negamax(adj, nextMoves, nextTris, oppSeat, curSeat, AVG_NEXT_STEPS, -beta + mv.gain, -alpha + mv.gain);
+      }
+
+      adj[mv.u * n + mv.v] = 0;
+      adj[mv.v * n + mv.u] = 0;
+
+      if (val > bestScore) {
+        bestScore = val;
+        bestMove = { type: 'edge', a: mv.u, b: mv.v };
+      }
+      if (val > alpha) alpha = val;
+      if (nodes > maxNodes) break;
+    }
+    return bestMove;
   }
 
   function chooseBestMove(state, skill) {
@@ -2191,21 +2539,26 @@
       const voidSwing = hasVoid ? 1.8 : 0;
       const twinBonus = hasTwin ? 1.2 : 0;
       const multiTriExtra = tris.length >= 2 ? (tris.length - 1) * 1.6 : 0;
-      const pulsarBonus = bonusSteps > 0 ? bonusSteps * 3.8 : 0;
+      const pulsarBonus = bonusSteps > 0 ? bonusSteps * (profile.tier >= 3 ? 10.5 : 5.5) : 0;
 
       const immediateNetPts = triPts + comboBonus + assim.swing * profile.assimWeight + voidSwing + twinBonus + multiTriExtra;
       let nebulaConnectBonus = 0;
       if (profile.tier >= 3 && tris.length > 0 && state.config && state.config.nebulaBonus > 0) {
         for (let t = 0; t < tris.length; t++) {
+          let touchesMine = false;
+          let touchesOpp = false;
           for (let i = 0; i < curTriangles.length; i++) {
-            if (curTriangles[i].owner === seat && shareEdgeFast(curTriangles[i], tris[t])) {
-              nebulaConnectBonus += 1.6;
-              break;
+            if (shareEdgeFast(curTriangles[i], tris[t])) {
+              if (curTriangles[i].owner === seat) touchesMine = true;
+              else touchesOpp = true;
             }
           }
+          if (touchesMine) nebulaConnectBonus += 5.2;
+          if (touchesOpp) nebulaConnectBonus += 2.4;
         }
       }
-      const immediateScore = immediateNetPts * 14.0 + pulsarBonus + nebulaConnectBonus + assim.nearSetup * 2.2 * profile.assimWeight;
+      const nearSetupW = profile.tier >= 3 ? 4.8 : 2.6;
+      const immediateScore = immediateNetPts * 14.0 + pulsarBonus + nebulaConnectBonus + assim.nearSetup * nearSetupW * profile.assimWeight;
 
       const stepsAfter = curStepsLeft - 1 + bonusSteps;
 
@@ -2223,6 +2576,7 @@
       let maxSingleFeed = 0;
       let isFatalFeed = false;
       let bestBridgeVal = 0;
+      let secondBridgeVal = 0;
       let mouthCount = 0;
       const seenMouths = [];
 
@@ -2250,7 +2604,12 @@
               if (stepsAfter >= 1) {
                 const myAssim = evalAssimilationFast(nextTriangles, follow, seat, threshold);
                 const bVal = fPts + fCombo + myAssim.swing * profile.assimWeight + (fVoid ? 1.5 : 0) + (fPulsar > 0 ? 1.5 : 0);
-                if (bVal > bestBridgeVal) bestBridgeVal = bVal;
+                if (bVal > bestBridgeVal) {
+                  secondBridgeVal = bestBridgeVal;
+                  bestBridgeVal = bVal;
+                } else if (bVal > secondBridgeVal) {
+                  secondBridgeVal = bVal;
+                }
               } else {
                 const oppAssim = evalAssimilationFast(nextTriangles, follow, oppSeat, threshold);
                 const fVal = fPts + fCombo + oppAssim.swing + (fVoid ? 1.6 : 0) + (fPulsar > 0 ? 1.3 : 0);
@@ -2283,7 +2642,12 @@
               if (stepsAfter >= 1) {
                 const myAssim = evalAssimilationFast(nextTriangles, follow, seat, threshold);
                 const bVal = fPts + fCombo + myAssim.swing * profile.assimWeight + (fVoid ? 1.5 : 0) + (fPulsar > 0 ? 1.5 : 0);
-                if (bVal > bestBridgeVal) bestBridgeVal = bVal;
+                if (bVal > bestBridgeVal) {
+                  secondBridgeVal = bestBridgeVal;
+                  bestBridgeVal = bVal;
+                } else if (bVal > secondBridgeVal) {
+                  secondBridgeVal = bVal;
+                }
               } else {
                 const oppAssim = evalAssimilationFast(nextTriangles, follow, oppSeat, threshold);
                 const fVal = fPts + fCombo + oppAssim.swing + (fVoid ? 1.6 : 0) + (fPulsar > 0 ? 1.3 : 0);
@@ -2318,8 +2682,11 @@
 
       const bridgeW = typeof profile.bridgeWeight === 'number' ? profile.bridgeWeight : 5.0;
       const step2Discount = isStep2 ? 0.35 : 1.0;
+      const forkBridgeVal = (stepsAfter >= 2 && secondBridgeVal > 0)
+        ? (bestBridgeVal + 0.65 * secondBridgeVal)
+        : bestBridgeVal;
       const bridgeBonus = (stepsAfter >= 1 && profile.useBridgeLookahead)
-        ? bestBridgeVal * bridgeW * step2Discount
+        ? forkBridgeVal * bridgeW * step2Discount
         : 0;
 
       // Blocking / interception bonus
@@ -2340,7 +2707,8 @@
         }
       }
 
-      // Endgame pressure for Tier 3+ on quiet safe moves: prefer moves that tighten the board
+      // Endgame & board-control pressure for Tier 3+ on quiet safe moves:
+      // prefer moves that cut more opponent lines and avoid leaving high-value stars exposed
       let endgameBonus = 0;
       if (profile.useEndgamePressure && tris.length === 0 && totalFeedPts === 0 && stepsAfter === 0) {
         const A = stars[u], B = stars[v];
@@ -2350,7 +2718,7 @@
           if (m[0] === u || m[0] === v || m[1] === u || m[1] === v) continue;
           if (segIntersect(A, B, stars[m[0]], stars[m[1]])) crossed++;
         }
-        endgameBonus = Math.min(crossed, 6) * 0.55;
+        endgameBonus = Math.min(crossed, 8) * (profile.tier >= 4 ? 1.15 : 0.8);
       }
 
       const score = immediateScore + bridgeBonus + blockBonus + endgameBonus - feedPenalty;
@@ -2358,6 +2726,7 @@
         u,
         v,
         score,
+        feedPenalty,
         immediateScore,
         immediatePts: triPts + assim.swing,
         tris,
@@ -2383,12 +2752,31 @@
       );
     }
 
-    // Step 2: Tier 3 & Tier 4 — 2-step beam search when stepsLeft >= 2
+    // Step 1.5: Exact endgame alpha-beta solver when remaining legal edges are within tier budget
+    // (skip exact solver if we are on last step with no scoring move and can safely bank instead)
+    const exactLimit = typeof profile.exactEndgameLimit === 'number' ? profile.exactEndgameLimit : 0;
+    if (exactLimit > 0 && moves.length <= exactLimit) {
+      let hasAnyImmediate = false;
+      for (let i = 0; i < evaluated.length; i++) {
+        if (evaluated[i].immediatePts > 0) { hasAnyImmediate = true; break; }
+      }
+      const canBankNow = Boolean(
+        state.config && state.config.allowBank && profile.tier >= 2 &&
+        state.stepsLeft === 1 && ((state.banked && state.banked[seat]) || 0) < 1
+      );
+      if (hasAnyImmediate || !canBankNow) {
+        const exactMove = solveEndgameExact(stars, adj, moves, state.triangles, seat, oppSeat, state.stepsLeft || 1, threshold, n, 1400);
+        if (exactMove) return exactMove;
+      }
+    }
+
+    // Step 2: 2-step (and 3-step for Tier 3+) beam search when stepsLeft >= 2
     let activeCandidates = evaluated;
     if (profile.beamWidth > 0 && state.stepsLeft >= 2 && moves.length >= 2) {
       activeCandidates.sort((a, b) => b.score - a.score);
       const beamCount = Math.min(profile.beamWidth, activeCandidates.length);
       activeCandidates = activeCandidates.slice(0, beamCount);
+      const step3Width = profile.tier >= 5 ? 6 : profile.tier >= 4 ? 5 : profile.tier >= 3 ? 4 : 0;
 
       for (let bi = 0; bi < beamCount; bi++) {
         const cand = activeCandidates[bi];
@@ -2412,6 +2800,7 @@
           nextValidMat[b * n + a] = 1;
         }
 
+        const step2List = [];
         let bestStep2 = null;
         for (let mi = 0; mi < nextMoves.length; mi++) {
           const m2 = nextMoves[mi];
@@ -2419,8 +2808,71 @@
             nextAdj, nextValidMat, nextMoves, cand.nextTriangles,
             cand.stepsAfter, cand.nextTurnCombo, m2[0], m2[1], 0, false, true
           );
+          if (step3Width > 0 && cand.stepsAfter >= 2) {
+            step2List.push(ev2);
+          }
           if (!bestStep2 || ev2.score > bestStep2.score) {
             bestStep2 = ev2;
+          }
+        }
+
+        // Step 2b: 3rd-step lookahead for Tier 3+ when we still have steps left after step 2
+        if (step3Width > 0 && cand.stepsAfter >= 2 && step2List.length > 0 && bi < (profile.tier >= 4 ? 8 : 7)) {
+          step2List.sort((a, b) => b.score - a.score);
+          const s3Limit = Math.min(step3Width, step2List.length);
+          let best23Score = -Infinity;
+          let best2For3 = bestStep2;
+          let best3 = null;
+          let best3Adj = null;
+          let best3Moves = null;
+
+          for (let s2i = 0; s2i < s3Limit; s2i++) {
+            const ev2 = step2List[s2i];
+            const moves3 = filterMovesAfterEdge(stars, nextMoves, ev2.u, ev2.v);
+            if (moves3.length === 0) {
+              const sc = ev2.immediateScore + 4.0;
+              if (sc > best23Score) {
+                best23Score = sc;
+                best2For3 = ev2;
+                best3 = null;
+              }
+              continue;
+            }
+            const adj3 = new Uint8Array(nextAdj);
+            adj3[ev2.u * n + ev2.v] = 1;
+            adj3[ev2.v * n + ev2.u] = 1;
+            const vm3 = new Uint8Array(n * n);
+            for (let k3 = 0; k3 < moves3.length; k3++) {
+              vm3[moves3[k3][0] * n + moves3[k3][1]] = 1;
+              vm3[moves3[k3][1] * n + moves3[k3][0]] = 1;
+            }
+            let top3 = null;
+            for (let k3 = 0; k3 < moves3.length; k3++) {
+              const m3 = moves3[k3];
+              const ev3 = evaluateSingleMove(
+                adj3, vm3, moves3, ev2.nextTriangles,
+                ev2.stepsAfter, ev2.nextTurnCombo, m3[0], m3[1], 0, false, true
+              );
+              if (!top3 || ev3.score > top3.score) top3 = ev3;
+            }
+            const combined23 = ev2.immediateScore + (top3 ? 0.92 * top3.score : 0) + ev2.blockBonus * 0.4;
+            if (combined23 > best23Score) {
+              best23Score = combined23;
+              best2For3 = ev2;
+              best3 = top3;
+              best3Adj = adj3;
+              best3Moves = moves3;
+            }
+          }
+          if (best2For3) {
+            cand.score = cand.immediateScore + 0.95 * best23Score + cand.blockBonus * 0.55;
+            cand._bestStep2 = best2For3;
+            cand._bestStep3 = best3;
+            cand._postAdj = nextAdj;
+            cand._postMoves = nextMoves;
+            cand._postAdj3 = best3Adj;
+            cand._postMoves3 = best3Moves;
+            continue;
           }
         }
 
@@ -2433,7 +2885,7 @@
       }
     }
 
-    // Step 3: Tier 4 — Minimax opponent reply penalty on top K candidates
+    // Step 3: Minimax opponent reply penalty on top K candidates (supports 1-step, 2-step, and 3-step turn endings)
     if (profile.minimaxWeight > 0 && profile.minimaxWidth > 0) {
       activeCandidates.sort((a, b) => b.score - a.score);
       const mmCount = Math.min(profile.minimaxWidth, activeCandidates.length);
@@ -2445,6 +2897,8 @@
         let postMoves = null;
         let postTriangles = null;
         let baseNetScore = 0;
+        let baseFeed = 0;
+        let endBonus = 0;
         let turnPassesToOpp = false;
 
         if (cand.stepsAfter === 0) {
@@ -2454,6 +2908,8 @@
           postMoves = filterMovesAfterEdge(stars, moves, cand.u, cand.v);
           postTriangles = cand.nextTriangles;
           baseNetScore = cand.immediateScore + cand.blockBonus;
+          baseFeed = cand.feedPenalty || 0;
+          endBonus = cand.endgameBonus || 0;
           turnPassesToOpp = true;
         } else if (cand._bestStep2 && cand._bestStep2.stepsAfter === 0 && cand._postAdj && cand._postMoves) {
           const s2 = cand._bestStep2;
@@ -2463,12 +2919,27 @@
           postMoves = filterMovesAfterEdge(stars, cand._postMoves, s2.u, s2.v);
           postTriangles = s2.nextTriangles;
           baseNetScore = cand.immediateScore + 0.94 * (s2.immediateScore + s2.blockBonus) + cand.blockBonus * 0.55;
+          baseFeed = 0.94 * (s2.feedPenalty || 0);
+          endBonus = 0.94 * (s2.endgameBonus || 0);
+          turnPassesToOpp = true;
+        } else if (cand._bestStep3 && cand._bestStep3.stepsAfter === 0 && cand._postAdj3 && cand._postMoves3) {
+          const s2 = cand._bestStep2;
+          const s3 = cand._bestStep3;
+          postAdj = new Uint8Array(cand._postAdj3);
+          postAdj[s3.u * n + s3.v] = 1;
+          postAdj[s3.v * n + s3.u] = 1;
+          postMoves = filterMovesAfterEdge(stars, cand._postMoves3, s3.u, s3.v);
+          postTriangles = s3.nextTriangles;
+          baseNetScore = cand.immediateScore + 0.95 * (s2.immediateScore + 0.92 * (s3.immediateScore + s3.blockBonus) + s2.blockBonus * 0.4) + cand.blockBonus * 0.55;
+          baseFeed = 0.87 * (s3.feedPenalty || 0);
+          endBonus = 0.87 * (s3.endgameBonus || 0);
           turnPassesToOpp = true;
         }
 
         if (turnPassesToOpp && postMoves && postMoves.length > 0) {
           const oppBest = evalOpponentBestReply(stars, postAdj, postMoves, postTriangles, oppSeat, threshold, n);
-          cand.score = baseNetScore - profile.minimaxWeight * oppBest * 14.0;
+          const oppPenalty = profile.minimaxWeight * oppBest * 14.0;
+          cand.score = baseNetScore + endBonus - Math.max(baseFeed, oppPenalty);
         }
       }
     }

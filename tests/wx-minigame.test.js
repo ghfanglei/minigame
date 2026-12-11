@@ -221,6 +221,7 @@ test('wx-minigame package sync meets 2.2MB budget and preserves required project
     'src/wx-app.js',
     'src/wx-ui.js',
     'src/wx-audio.js',
+    'src/wx-flavor.js',
     'src/wx-share.js',
     'src/wx-transport.js',
     'src/wx-room-socket.js',

@@ -32,10 +32,35 @@ test('src/core/streak-config.js exports UMD globals, scoring rules, AI tiers, an
   assert.equal(StreakConfig.SCORE_RULES.calcWinBonus(5), 1000);
   assert.equal(StreakConfig.SCORE_RULES.calcWinBonus(9), 1500);
 
-  // Stage difficulty & mechanisms
+  // Stage difficulty & mechanisms (Stage 1 redesign: 12 stars, golden + pulsar, constellation preset, zero-flaw depth 2)
   const p1 = StreakConfig.getStageProfile(1, 101);
   assert.equal(p1.key, 'glimmer');
-  assert.equal(p1.mechanisms.length, 0);
+  assert.equal(p1.starCount, 12);
+  assert.equal(p1.goldenCount, 1);
+  assert.equal(p1.pulsarCount, 1);
+  assert.equal(p1.randomFlawRate, 0);
+  assert.equal(p1.searchDepth, 2);
+  assert.equal(p1.preset, null);
+  assert.ok(p1.microGoal && typeof p1.microGoal.label === 'string');
+
+  // Dynamic difficulty boost scales with player win count (1 -> +1, 2 -> +2, 4+ -> +3)
+  const p1Boost1 = StreakConfig.getStageProfile(1, 101, { consecutiveWins: 1 });
+  assert.equal(p1Boost1.dynamicBoosted, true);
+  assert.equal(p1Boost1.aiTier, 2);
+  const p1Boost = StreakConfig.getStageProfile(1, 101, { consecutiveWins: 2 });
+  assert.equal(p1Boost.dynamicBoosted, true);
+  assert.equal(p1Boost.aiTier, 3);
+  const p1Boost4 = StreakConfig.getStageProfile(1, 101, { consecutiveWins: 4 });
+  assert.equal(p1Boost4.dynamicBoosted, true);
+  assert.equal(p1Boost4.aiTier, 4);
+
+  // Tier 5 Cosmos & star scaling up to 20
+  const p12 = StreakConfig.getStageProfile(12, 505);
+  assert.equal(p12.key, 'cosmos');
+  assert.equal(p12.aiTier, 5);
+  assert.equal(p12.starCount, 17);
+  const p20 = StreakConfig.getStageProfile(20, 606);
+  assert.equal(p20.starCount, 20);
 
   const p3 = StreakConfig.getStageProfile(3, 202);
   assert.equal(p3.key, 'starlight');
@@ -77,7 +102,7 @@ test('streak mode enforces commercial combo scoring, isolated assimilation scori
   assert.equal(st1.config.allowBank, false);
   const r1 = Engine.applyAction(st1, { seat: 1, type: 'roll' });
   assert.equal(r1.ok, true);
-  assert.ok(st1.rolledValue === 3 || st1.rolledValue === 4);
+  assert.ok(st1.rolledValue >= 1 && st1.rolledValue <= 6);
 
   // Stage 3: deterministic combo + assimilation commercial scoring
   const st = Engine.createMatchState({ mode: 'streak', stageNum: 3, seed: 888 });

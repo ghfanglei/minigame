@@ -21,7 +21,8 @@ const TIER_CONFIGS = [
   { tier: 1, label: 'Tier 1 (爱打盹的小猫头鹰 · 第1-2局)', stages: [1, 2] },
   { tier: 2, label: 'Tier 2 (迷路的小狐狸 · 第3-4局)', stages: [3, 4] },
   { tier: 3, label: 'Tier 3 (守灯塔的老人 · 第5-7局)', stages: [5, 6, 7] },
-  { tier: 4, label: 'Tier 4 (云端织星猫 · 第8+局)', stages: [8, 9, 10] }
+  { tier: 4, label: 'Tier 4 (云端织星猫 · 第8-11局)', stages: [8, 9, 10, 11] },
+  { tier: 5, label: 'Tier 5 (星海观潮客 · 第12+局)', stages: [12, 13, 14] }
 ];
 
 function shareEdge(t1, t2) {
@@ -223,7 +224,8 @@ function evaluateMatchup(tierCfg, opponentName, playerBotFn, fairStageNum) {
     StreakConfig.AI_DIFFICULTY_TIERS.GLIMMER,
     StreakConfig.AI_DIFFICULTY_TIERS.STARLIGHT,
     StreakConfig.AI_DIFFICULTY_TIERS.STAR,
-    StreakConfig.AI_DIFFICULTY_TIERS.NEBULA
+    StreakConfig.AI_DIFFICULTY_TIERS.NEBULA,
+    StreakConfig.AI_DIFFICULTY_TIERS.COSMOS
   ];
   const overrideTierObj = fairStageNum ? tierMap[tierCfg.tier] : null;
 

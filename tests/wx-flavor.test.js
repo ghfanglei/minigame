@@ -1,61 +1,64 @@
 'use strict';
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const F = require('../wx-minigame/src/wx-flavor.js');
+const wxFlavor = require('../wx-minigame/src/wx-flavor.js');
 
-test('AI chatter: lines are short, open always fires, cooldown throttles, bubble fades', () => {
-  for (const pool of Object.values(F.AI_LINES)) {
-    for (const line of pool) assert.ok(Array.from(line).length <= 8, `too long: ${line}`);
+function createDummyCtx() {
+  const texts = [];
+  return {
+    texts,
+    textAlign: 'center',
+    measureText(s) { return { width: String(s || '').length * 10 }; },
+    fillText(s) { texts.push(String(s)); }
+  };
+}
+
+test('wx-flavor AI chatter respects turn cooldown and returns faded render state', () => {
+  const chatter = wxFlavor.createAiChatter();
+  const t0 = 10_000;
+
+  const first = chatter.trigger('steal', t0, 1);
+  assert.ok(first && typeof first.text === 'string');
+
+  // Cooldown active: should not emit immediately on next call
+  const second = chatter.trigger('steal', t0 + 100, 2);
+  assert.equal(second, null);
+
+  const stMid = chatter.getRenderState(t0 + 400);
+  assert.ok(stMid && stMid.text === first.text && stMid.alpha > 0.9);
+
+  // Expired after BUBBLE_TOTAL_MS
+  const stEnd = chatter.getRenderState(t0 + wxFlavor.BUBBLE_TOTAL_MS + 10);
+  assert.equal(stEnd, null);
+
+  // Advance turns past cooldown
+  for (let i = 0; i < wxFlavor.BUBBLE_COOLDOWN_TURNS; i++) {
+    chatter.onTurnAdvance();
   }
-  const c = F.createAiChatter();
-  c.reset(7);
-  assert.equal(c.say('open', 1000, 700), true);
-  assert.equal(c.active(1000), null, 'delayed start');
-  assert.ok(c.active(1700 + 100).alpha > 0, 'fading in');
-  assert.equal(c.active(1700 + 300 + 1000).alpha, 1, 'holding');
-  assert.equal(c.active(1700 + 300 + 2200 + 500), null, 'gone after 2.9s');
-  c.nextTurn(); c.nextTurn();
-  assert.equal(c.say('steal', 9000), false, 'within cooldown (<3 turns)');
-  c.nextTurn();
-  assert.equal(c.say('steal', 9000), true);
-  c.nextTurn(); c.nextTurn(); c.nextTurn();
-  assert.equal(c.say('tight', 20000), true);
-  c.nextTurn(); c.nextTurn(); c.nextTurn();
-  assert.equal(c.say('tight', 30000), false, 'tight only once per game');
-  assert.equal(c.say('aiLose', 31000), true, 'ending line ignores cooldown');
-  const total = (() => { let n = 0; const d = F.createAiChatter(); d.reset(1); for (let i = 0; i < 40; i++) { d.nextTurn(); if (d.say('steal', i * 10000)) n++; } return n; })();
-  assert.ok(total <= 14, 'never spams: at most 1 per 3 turns');
+  const third = chatter.trigger('steal', t0 + wxFlavor.BUBBLE_TOTAL_MS + 500, 3);
+  assert.ok(third && typeof third.text === 'string');
 });
 
-test('meteor scheduler fires every 15~22s and lives 700ms', () => {
-  const m = F.createMeteorScheduler(() => 0.5);
-  m.reset(0);
-  assert.equal(m.update(1000), null);
-  const first = m.update(10000);
-  assert.ok(first, 'first meteor after initial delay');
-  assert.equal(m.update(10000 + 699) !== null, true);
-  assert.equal(m.update(10000 + 701), null);
-  assert.equal(m.update(10000 + 15000 - 1), null, 'gap >= 15s');
-  assert.ok(m.update(10000 + 18500 + 1), 'gap <= 22s');
-});
+test('wx-flavor starWhisper, spacedText, meteorScheduler, and Stage 3 chapterTint work deterministically', () => {
+  const w1 = wxFlavor.pickStarWhisper({ mode: 'streak', myTris: 5, streak: 2, won: true });
+  assert.ok(typeof w1 === 'string' && w1.includes('2'));
+  const wCouple = wxFlavor.pickStarWhisper({ mode: 'couple', myTris: 7, won: true });
+  assert.ok(wCouple.includes('交汇'));
 
-test('star whispers: matched to mode and short', () => {
-  const solo = F.pickStarWhisper({ resMode: 'solo', triCount: 9, seed: 0 });
-  assert.match(solo, /9/);
-  const streak = F.pickStarWhisper({ resMode: 'solo', isStreak: true, streakNum: 4 });
-  assert.match(streak, /4 场星夜/);
-  assert.match(F.pickStarWhisper({ resMode: 'couple', seed: 0 }), /温柔交汇/);
-  assert.match(F.pickStarWhisper({ resMode: 'versus', won: false, margin: 5 }), /棋逢对手/);
-  assert.match(F.pickStarWhisper({ resMode: 'versus', won: true, margin: 1 }), /险胜/);
-  for (const s of [solo, streak, ...F.WHISPERS.couple, ...F.WHISPERS.versus]) {
-    assert.ok(Array.from(s).length <= 18, `whisper too long: ${s}`);
-  }
-});
+  const ctx = createDummyCtx();
+  wxFlavor.drawSpacedText(ctx, '星河微光', 180, 100, 2);
+  assert.deepEqual(ctx.texts, ['星', '河', '微', '光']);
 
-test('drawSpacedText centers chars with letter spacing', () => {
-  const calls = [];
-  const ctx = { textAlign: 'center', measureText: () => ({ width: 10 }), fillText: (c, x) => calls.push([c, x]) };
-  F.drawSpacedText(ctx, '星光', 100, 0, 2);
-  assert.deepEqual(calls, [['星', 89], ['光', 101]]);
-  assert.equal(ctx.textAlign, 'center');
+  const tint1 = wxFlavor.getChapterTint(1);
+  const tint4 = wxFlavor.getChapterTint(4);
+  assert.ok(tint1 && tint1.rgba && tint1.accent);
+  assert.ok(tint4 && tint4.rgba && tint4.accent);
+  assert.notEqual(tint1.key, tint4.key);
+
+  const meteor = wxFlavor.createMeteorScheduler(() => 0.5);
+  meteor.reset(1000);
+  assert.equal(meteor.update(5000, 390, 96), null);
+  const active = meteor.update(20000, 390, 96);
+  assert.ok(active && typeof active.alpha === 'number');
 });

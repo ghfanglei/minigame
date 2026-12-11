@@ -42,25 +42,26 @@
       key: 'glimmer',
       name: '微光',
       rivalId: 'sleepy_owl',
-      thinkDelayMs: 620,
-      searchDepth: 1,
-      aiLevel: 0.65,
-      randomFlawRate: 0.15,
-      mechanismCount: 0,
-      starCount: 8,
+      thinkDelayMs: 560,
+      searchDepth: 2,
+      aiLevel: 0.88,
+      randomFlawRate: 0.0,
+      mechanismCount: 2,
+      starCount: 12,
       aiProfile: {
         tier: 1,
-        beamWidth: 0,
-        minimaxWidth: 0,
+        beamWidth: 10,
+        minimaxWidth: 6,
         useBridgeLookahead: true,
-        bridgeWeight: 5.2,
-        useEndgamePressure: false,
-        minimaxWeight: 0,
-        feedPenaltyWeight: 14.0,
-        assimWeight: 1.2,
-        blockWeight: 0.85,
-        flawRate: 0.15,
-        tieEpsilon: 0.6
+        bridgeWeight: 7.4,
+        useEndgamePressure: true,
+        minimaxWeight: 0.6,
+        feedPenaltyWeight: 19.0,
+        assimWeight: 1.45,
+        blockWeight: 1.55,
+        flawRate: 0.0,
+        tieEpsilon: 0.16,
+        exactEndgameLimit: 0
       }
     },
     STARLIGHT: {
@@ -68,25 +69,26 @@
       key: 'starlight',
       name: '星芒',
       rivalId: 'lost_fox',
-      thinkDelayMs: 520,
-      searchDepth: 1,
-      aiLevel: 0.82,
+      thinkDelayMs: 490,
+      searchDepth: 2,
+      aiLevel: 0.92,
       randomFlawRate: 0.0,
       mechanismCount: 1,
-      starCount: 10,
+      starCount: 12,
       aiProfile: {
         tier: 2,
-        beamWidth: 0,
-        minimaxWidth: 0,
+        beamWidth: 12,
+        minimaxWidth: 8,
         useBridgeLookahead: true,
-        bridgeWeight: 6.5,
-        useEndgamePressure: false,
-        minimaxWeight: 0,
-        feedPenaltyWeight: 16.0,
-        assimWeight: 1.25,
-        blockWeight: 1.3,
+        bridgeWeight: 8.2,
+        useEndgamePressure: true,
+        minimaxWeight: 0.85,
+        feedPenaltyWeight: 22.0,
+        assimWeight: 1.6,
+        blockWeight: 1.85,
         flawRate: 0.0,
-        tieEpsilon: 0.35
+        tieEpsilon: 0.08,
+        exactEndgameLimit: 5
       }
     },
     STAR: {
@@ -94,25 +96,26 @@
       key: 'star',
       name: '恒星',
       rivalId: 'lighthouse_keeper',
-      thinkDelayMs: 440,
+      thinkDelayMs: 430,
       searchDepth: 2,
-      aiLevel: 0.93,
+      aiLevel: 0.96,
       randomFlawRate: 0.0,
       mechanismCount: 2,
-      starCount: 13,
+      starCount: 14,
       aiProfile: {
         tier: 3,
-        beamWidth: 10,
-        minimaxWidth: 0,
+        beamWidth: 14,
+        minimaxWidth: 10,
         useBridgeLookahead: true,
-        bridgeWeight: 7.5,
+        bridgeWeight: 9.0,
         useEndgamePressure: true,
-        minimaxWeight: 0,
-        feedPenaltyWeight: 17.0,
-        assimWeight: 1.3,
-        blockWeight: 1.4,
+        minimaxWeight: 1.15,
+        feedPenaltyWeight: 25.0,
+        assimWeight: 1.85,
+        blockWeight: 2.25,
         flawRate: 0.0,
-        tieEpsilon: 0.25
+        tieEpsilon: 0.03,
+        exactEndgameLimit: 7
       }
     },
     NEBULA: {
@@ -120,7 +123,7 @@
       key: 'nebula',
       name: '星云',
       rivalId: 'cloud_weaver_cat',
-      thinkDelayMs: 380,
+      thinkDelayMs: 370,
       searchDepth: 3,
       aiLevel: 1.0,
       randomFlawRate: 0.0,
@@ -128,20 +131,85 @@
       starCount: 15,
       aiProfile: {
         tier: 4,
-        beamWidth: 12,
-        minimaxWidth: 10,
+        beamWidth: 16,
+        minimaxWidth: 12,
         useBridgeLookahead: true,
-        bridgeWeight: 8.0,
+        bridgeWeight: 10.0,
         useEndgamePressure: true,
-        minimaxWeight: 0.95,
-        feedPenaltyWeight: 18.5,
-        assimWeight: 1.4,
-        blockWeight: 1.55,
+        minimaxWeight: 1.35,
+        feedPenaltyWeight: 28.0,
+        assimWeight: 2.05,
+        blockWeight: 2.65,
         flawRate: 0.0,
-        tieEpsilon: 0.15
+        tieEpsilon: 0.01,
+        exactEndgameLimit: 8
+      }
+    },
+    COSMOS: {
+      tier: 5,
+      key: 'cosmos',
+      name: '星海',
+      rivalId: 'cosmos_sage',
+      thinkDelayMs: 340,
+      searchDepth: 3,
+      aiLevel: 1.0,
+      randomFlawRate: 0.0,
+      mechanismCount: 2,
+      starCount: 17,
+      aiProfile: {
+        tier: 5,
+        beamWidth: 18,
+        minimaxWidth: 14,
+        useBridgeLookahead: true,
+        bridgeWeight: 10.8,
+        useEndgamePressure: true,
+        minimaxWeight: 1.5,
+        feedPenaltyWeight: 32.0,
+        assimWeight: 2.25,
+        blockWeight: 3.1,
+        flawRate: 0.0,
+        tieEpsilon: 0.0,
+        exactEndgameLimit: 9
       }
     }
   };
+
+  const TIER_ORDER = [
+    AI_DIFFICULTY_TIERS.GLIMMER,
+    AI_DIFFICULTY_TIERS.STARLIGHT,
+    AI_DIFFICULTY_TIERS.STAR,
+    AI_DIFFICULTY_TIERS.NEBULA,
+    AI_DIFFICULTY_TIERS.COSMOS
+  ];
+
+  const STAGE1_PRESETS = ['paper_boat', 'kite', 'shell'];
+
+  const MICRO_GOALS = [
+    {
+      id: 'double_strike',
+      type: 'double_strike',
+      target: 1,
+      label: '一笔双响 1 次',
+      stardustReward: 2,
+      scoreBonus: 150
+    },
+    {
+      id: 'lead_margin',
+      type: 'lead_margin',
+      target: 3,
+      label: '领先 3 分收官',
+      stardustReward: 2,
+      scoreBonus: 150
+    },
+    {
+      id: 'assimilate_once',
+      type: 'assimilate',
+      target: 1,
+      label: '触发 1 次同化',
+      stardustReward: 2,
+      scoreBonus: 150
+    }
+  ];
 
   const MECHANISM_LABELS = {
     golden: '曜金双倍星',
@@ -211,7 +279,7 @@
     },
     {
       minStage: 8,
-      maxStage: Infinity,
+      maxStage: 11,
       id: 'cloud_weaver_cat',
       name: '云端织星猫',
       winLines: [
@@ -221,6 +289,20 @@
       loseLines: [
         '喵～能走到云端与我共绘星图的旅人可不多，揉揉爪子再试一局吧。',
         '云海里的星线本就爱捉迷藏，你已经摸到它们的脾气啦。'
+      ]
+    },
+    {
+      minStage: 12,
+      maxStage: Infinity,
+      id: 'cosmos_sage',
+      name: '星海观潮客',
+      winLines: [
+        '能在星海深处与我棋逢对手，你的直觉与算力同样耀眼。',
+        '整片银河为你亮起，这一局值得刻进观星手账最前页。'
+      ],
+      loseLines: [
+        '星海残局最考耐心，这一步之差，下回便能翻转乾坤。',
+        '潮汐总有起落，能走到星海已胜过绝大多数观星人。'
       ]
     }
   ];
@@ -293,9 +375,21 @@
     };
   }
 
+  function pickMicroGoal(stage, seed) {
+    const rng = mulberry32(((seed >>> 0) ^ Math.imul(stage, 0x85ebca6b) ^ 0x27d4eb2d) >>> 0);
+    const idx = Math.floor(rng() * MICRO_GOALS.length);
+    return Object.assign({}, MICRO_GOALS[idx]);
+  }
+
   function pickMechanisms(stage, seed) {
     const rng = mulberry32((seed >>> 0) ^ Math.imul(stage, 0x9e3779b9));
-    if (stage <= 2) return [];
+    if (stage === 1) {
+      return ['golden', 'pulsar'];
+    }
+    if (stage === 2) {
+      const pool = ['golden', 'pulsar'];
+      return [pool[Math.floor(rng() * pool.length)]];
+    }
     if (stage <= 4) {
       const pool = ['twin', 'burst', 'golden', 'pulsar'];
       return [pool[Math.floor(rng() * pool.length)]];
@@ -317,50 +411,81 @@
     return [first, second];
   }
 
-  function getStageProfile(stageNum, seed) {
+  function getStageProfile(stageNum, seed, opts) {
     const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
     const sSeed = seed == null ? 1 : (seed >>> 0);
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const consecutiveWins = Math.max(0, Math.floor(Number(options.consecutiveWins) || 0));
 
-    let tier;
+    let baseTierIdx;
     let starCount;
     if (stage <= 2) {
-      tier = AI_DIFFICULTY_TIERS.GLIMMER;
-      starCount = stage === 1 ? 8 : 9;
+      baseTierIdx = 0;
+      starCount = 12;
     } else if (stage <= 4) {
-      tier = AI_DIFFICULTY_TIERS.STARLIGHT;
-      starCount = stage === 3 ? 10 : 11;
+      baseTierIdx = 1;
+      starCount = stage === 3 ? 12 : 13;
     } else if (stage <= 7) {
-      tier = AI_DIFFICULTY_TIERS.STAR;
-      starCount = 13;
+      baseTierIdx = 2;
+      starCount = 14;
+    } else if (stage <= 11) {
+      baseTierIdx = 3;
+      starCount = Math.min(20, 15 + Math.floor((stage - 8) / 2));
     } else {
-      tier = AI_DIFFICULTY_TIERS.NEBULA;
-      starCount = 15;
+      baseTierIdx = 4;
+      starCount = Math.min(20, 15 + Math.floor((stage - 8) / 2));
     }
+
+    // Every player win escalates AI tier and blocking intensity to actively stop winning streaks
+    const winBonusTiers = consecutiveWins >= 4 ? 3 : (consecutiveWins >= 2 ? 2 : (consecutiveWins >= 1 ? 1 : 0));
+    const effectiveTierIdx = Math.min(TIER_ORDER.length - 1, baseTierIdx + winBonusTiers);
+    const dynamicBoosted = effectiveTierIdx > baseTierIdx;
+    const tier = TIER_ORDER[effectiveTierIdx];
+    const baseTier = TIER_ORDER[baseTierIdx];
+
+    // Extra blocking/denial pressure when player keeps winning beyond Tier 5
+    const extraWinPressure = Math.max(0, consecutiveWins - 3);
+    const effectiveAiProfile = Object.assign({}, tier.aiProfile, {
+      blockWeight: Number((tier.aiProfile.blockWeight + Math.min(1.2, extraWinPressure * 0.25)).toFixed(2)),
+      feedPenaltyWeight: Number((tier.aiProfile.feedPenaltyWeight + Math.min(8.0, extraWinPressure * 1.5)).toFixed(2)),
+      assimWeight: Number((tier.aiProfile.assimWeight + Math.min(0.6, extraWinPressure * 0.12)).toFixed(2))
+    });
 
     const mechanisms = pickMechanisms(stage, sSeed);
     const has = function (k) { return mechanisms.indexOf(k) !== -1; };
 
+    // Always null so every match generates a brand-new unique starfield (never repeats fixed presets)
+    const preset = null;
+
+    const goldenCount = stage === 1 ? 1 : (has('golden') ? 2 : (stage >= 5 ? 1 : 0));
+    const pulsarCount = stage === 1 ? 1 : (has('pulsar') ? 2 : (stage >= 6 ? 1 : 0));
+    const darkCount = has('mist') ? (stage >= 12 ? 3 : stage >= 8 ? 2 : 1) : 0;
+
     return {
       stage: stage,
       aiTier: tier.tier,
-      rivalId: tier.rivalId,
-      key: tier.key,
-      name: tier.name,
+      baseAiTier: baseTier.tier,
+      dynamicBoosted: dynamicBoosted,
+      rivalId: baseTier.rivalId,
+      key: baseTier.key,
+      name: baseTier.name,
       thinkDelayMs: tier.thinkDelayMs,
       searchDepth: tier.searchDepth,
       aiLevel: tier.aiLevel,
       randomFlawRate: tier.randomFlawRate,
-      aiProfile: Object.assign({}, tier.aiProfile),
+      aiProfile: effectiveAiProfile,
       mechanismCount: mechanisms.length,
       starCount: starCount,
+      preset: preset,
+      microGoal: pickMicroGoal(stage, sSeed),
       mechanisms: mechanisms,
       mechanismLabels: mechanisms.map(function (m) { return MECHANISM_LABELS[m] || m; }),
-      goldenCount: has('golden') ? 2 : (stage >= 5 ? 1 : 0),
-      pulsarCount: has('pulsar') ? 2 : (stage >= 6 ? 1 : 0),
+      goldenCount: goldenCount,
+      pulsarCount: pulsarCount,
       voidCount: has('void') ? 2 : 0,
       twinCount: has('twin') ? 2 : 0,
       burstCount: has('burst') ? 2 : 0,
-      darkCount: has('mist') ? 1 : 0,
+      darkCount: darkCount,
       nebulaBonus: stage >= 6 ? 3 : 0,
       allowReroll: stage >= 2,
       allowBank: stage >= 3
@@ -390,12 +515,15 @@
   return {
     SCORE_RULES: SCORE_RULES,
     AI_DIFFICULTY_TIERS: AI_DIFFICULTY_TIERS,
+    MICRO_GOALS: MICRO_GOALS,
+    STAGE1_PRESETS: STAGE1_PRESETS,
     MECHANISM_LABELS: MECHANISM_LABELS,
     GENTLE_ENDINGS: GENTLE_ENDINGS,
     HONOR_TITLES: HONOR_TITLES,
     STORYBOOK_RIVALS: STORYBOOK_RIVALS,
     CONSTELLATION_NAMES: CONSTELLATION_NAMES,
     getStageProfile: getStageProfile,
+    pickMicroGoal: pickMicroGoal,
     rollReplacementSeed: rollReplacementSeed,
     formatGentleEnding: formatGentleEnding,
     getRivalProfile: getRivalProfile,
