@@ -13,24 +13,6 @@ const PENTATONIC_SRCS = [
   'assets/audio/pentatonic_5.mp3'
 ];
 
-// ===== 背景音乐(代码合成):C 大调五声音阶,轻快优雅,留白 =====
-const MUSIC_BPM = 96;
-const MUSIC_BAR = (60 / MUSIC_BPM) * 4;      // 一小节秒数
-const MUSIC_LOOKAHEAD = 1.2;                  // 预排时长(秒)
-const MUSIC_BASS_PEAK = 0.026;                // 低音垫音量
-const MUSIC_ARP_PEAK = 0.018;                 // 琶音基准音量
-const MUSIC_MELODY_PEAK = 0.03;               // 旋律点缀音量
-const MUSIC_MELODY_CHANCE = 0.4;              // 每小节出现旋律的概率
-const MUSIC_REST_CHANCE = 0.18;               // 琶音留白概率
-const MUSIC_DUCK_GAIN = 0.45;                 // 音效出现时背景压低到的倍数
-// C - Am - F - G
-const MUSIC_CHORDS = [
-  { root: 261.63, pool: [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5] },
-  { root: 220.0, pool: [440.0, 523.25, 587.33, 659.25, 783.99, 880.0] },
-  { root: 174.61, pool: [523.25, 587.33, 698.46, 783.99, 880.0, 1046.5] },
-  { root: 196.0, pool: [493.88, 587.33, 659.25, 783.99, 987.77, 1174.66] }
-];
-
 const SFX_SRCS = {
   select: 'assets/audio/select.mp3',
   cancel: 'assets/audio/cancel.mp3',
@@ -75,12 +57,6 @@ function createWxAudio(wxEnv) {
   const sfxPool = [];
   let poolCursor = 0;
   let ambientCtx = null;
-  let musicBus = null;
-  let musicTimer = null;
-  let musicNextBar = 0;
-  let musicBarIdx = 0;
-  let musicArpIdx = 2;
-  let musicMelodyCooldown = 0;
   const scheduledTimers = new Set();
 
   function safeCall(fn) {
@@ -576,18 +552,6 @@ function createWxAudio(wxEnv) {
         }
       }
     },
-    firstBloomChord() {
-      const notes = [SCALE_FREQS[0], SCALE_FREQS[2], SCALE_FREQS[3], SCALE_FREQS[5]];
-      let ok = false;
-      notes.forEach((f, i) => {
-        ok = this.bell(f, { dur: 0.95, peak: 0.065 - i * 0.008, delay: i * 0.055 }) || ok;
-      });
-      if (ok) return;
-      [0, 2, 3].forEach((idx, i) => {
-        const play = () => playPooledSfx(PENTATONIC_SRCS[idx], 0.68 - i * 0.06);
-        if (i === 0) play(); else scheduleTimer(play, i * 55);
-      });
-    },
     assimilate() {
       if (hasWebAudio() && this.bell(587.33, { duration: 0.16, peak: 0.07, glideTo: 659.25 })) {
         this.bell(880.0, { duration: 0.28, peak: 0.08, delay: 0.065 });
@@ -611,8 +575,6 @@ function createWxAudio(wxEnv) {
       playPooledSfx(src, 0.72);
     },
     destroy() {
-      stopMusic();
-      musicBus = null;
       _destroyed = true;
       clearScheduledTimers();
       stopProceduralMusic();
