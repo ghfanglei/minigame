@@ -56,12 +56,12 @@
     return FALLBACK_SCORE_RULES;
   }
 
-  function getStreakStageProfile(stageNum, seed) {
+  function getStreakStageProfile(stageNum, seed, extra) {
     if (StreakConfig && typeof StreakConfig.getStageProfile === 'function') {
-      return StreakConfig.getStageProfile(stageNum, seed);
+      return StreakConfig.getStageProfile(stageNum, seed, extra);
     }
     if (typeof globalThis !== 'undefined' && globalThis.ThirdStarStreakConfig && typeof globalThis.ThirdStarStreakConfig.getStageProfile === 'function') {
-      return globalThis.ThirdStarStreakConfig.getStageProfile(stageNum, seed);
+      return globalThis.ThirdStarStreakConfig.getStageProfile(stageNum, seed, extra);
     }
     const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
     const aiTier = stage <= 2 ? 1 : stage <= 4 ? 2 : stage <= 7 ? 3 : 4;
@@ -71,13 +71,13 @@
       key: stage <= 2 ? 'glimmer' : stage <= 4 ? 'starlight' : stage <= 7 ? 'star' : 'nebula',
       name: stage <= 2 ? '微光' : stage <= 4 ? '星芒' : stage <= 7 ? '恒星' : '星云',
       aiLevel: stage <= 2 ? 0.65 : stage <= 4 ? 0.82 : stage <= 7 ? 0.93 : 1.0,
-      randomFlawRate: stage <= 2 ? 0.15 : 0.0,
-      searchDepth: stage <= 4 ? 1 : stage <= 7 ? 2 : 3,
-      starCount: stage === 1 ? 8 : stage === 2 ? 9 : stage === 3 ? 10 : stage === 4 ? 11 : stage <= 7 ? 13 : 15,
+      randomFlawRate: stage === 2 ? 0.15 : 0.0,
+      searchDepth: stage <= 1 ? 2 : stage <= 4 ? 1 : stage <= 7 ? 2 : 3,
+      starCount: stage === 1 ? 12 : stage === 2 ? 9 : stage === 3 ? 10 : stage === 4 ? 11 : stage <= 7 ? 13 : 15,
       mechanisms: [],
       mechanismLabels: [],
-      goldenCount: stage >= 3 ? 1 : 0,
-      pulsarCount: stage >= 4 ? 1 : 0,
+      goldenCount: stage === 1 || stage >= 3 ? 1 : 0,
+      pulsarCount: stage <= 1 || stage >= 4 ? 1 : 0,
       voidCount: stage >= 6 ? 1 : 0,
       twinCount: 0,
       burstCount: 0,
@@ -106,6 +106,25 @@
 
   const CANONICAL_W = 360;
   const CANONICAL_H = 480;
+
+  // 第 1 局可辨认星座轮廓模板（归一化坐标 0..1，各 12 颗星）
+  const OPENING_TEMPLATES = {
+    // 折纸船座：桑柱、风帆与船身
+    origami_boat: [
+      [0.50, 0.02], [0.50, 0.30], [0.22, 0.50], [0.80, 0.46], [0.50, 0.62], [0.06, 0.70],
+      [0.30, 0.90], [0.54, 0.80], [0.74, 0.92], [0.94, 0.72], [0.28, 0.28], [0.74, 0.22]
+    ],
+    // 萤火灯笼座：提环、箱身与流苏
+    lantern: [
+      [0.50, 0.00], [0.28, 0.14], [0.72, 0.14], [0.12, 0.40], [0.88, 0.40], [0.50, 0.32],
+      [0.20, 0.64], [0.80, 0.64], [0.50, 0.56], [0.34, 0.84], [0.66, 0.84], [0.50, 1.00]
+    ],
+    // 云朵纸鸢座：菱形鸢面与飞带
+    paper_kite: [
+      [0.50, 0.00], [0.12, 0.28], [0.88, 0.28], [0.50, 0.44], [0.30, 0.56], [0.70, 0.60],
+      [0.50, 0.70], [0.34, 0.80], [0.68, 0.84], [0.46, 0.92], [0.80, 0.98], [0.20, 1.00]
+    ]
+  };
 
   const PLAYER_PALETTE = {
     1: {
@@ -818,7 +837,7 @@
 
     if (mode === 'streak') {
       const stageNum = Math.max(1, Math.floor(Number(opts.stageNum) || 1));
-      const profile = getStreakStageProfile(stageNum, opts.seed);
+      const profile = getStreakStageProfile(stageNum, opts.seed, { consecutiveWins: opts.consecutiveWins });
       return {
         isMulti: false,
         id: stageNum - 1,
@@ -826,7 +845,7 @@
         tierKey: profile.key,
         stepLabel: `第 ${stageNum} 局`,
         name: profile.name,
-        subtitle: profile.mechanismLabels.length ? profile.mechanismLabels.join(' · ') : '标准经典星图',
+        subtitle: profile.subtitle || (profile.mechanismLabels.length ? profile.mechanismLabels.join(' · ') : '标准经典星图'),
         starCount: profile.starCount,
         minD: null,
         goldenCount: profile.goldenCount,
@@ -846,6 +865,12 @@
         thinkDelayMs: profile.thinkDelayMs || 500,
         mechanisms: profile.mechanisms || [],
         mechanismLabels: profile.mechanismLabels || [],
+        dynamicBoost: Boolean(profile.dynamicBoost),
+        aiDiceMax: typeof profile.aiDiceMax === 'number' ? profile.aiDiceMax : undefined,
+        aiDiceSixAs: typeof profile.aiDiceSixAs === 'number' ? profile.aiDiceSixAs : undefined,
+        playerOpeningBoost: profile.playerOpeningBoost === false ? false : undefined,
+        constellationTemplates: Array.isArray(profile.constellationTemplates) ? profile.constellationTemplates.slice() : null,
+        microGoal: profile.microGoal ? Object.assign({}, profile.microGoal, { reward: Object.assign({}, profile.microGoal.reward) }) : null,
         preset: null,
         intro: null
       };
@@ -926,7 +951,7 @@
       : Math.max(0, Math.min(STAGES.length - 1, Number(opts.stageIdx ?? (mode === 'challenge' ? 2 : 0)) || 0));
     const stageNum = mode === 'streak' ? Math.max(1, Math.floor(Number(opts.stageNum) || 1)) : 1;
 
-    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep, roomMode: opts.roomMode });
+    const config = resolveConfig(mode, playerCount, stageIdx, opts.presetKey, { seed, stageNum, tutorialStep: opts.tutorialStep, roomMode: opts.roomMode, consecutiveWins: opts.consecutiveWins });
     const presetKey = isMulti ? config.presetKey : null;
 
     if (mode === 'tutorial') {
@@ -1041,6 +1066,7 @@
     }
 
     const stars = [];
+    let constellationKey = null;
     if (Array.isArray(config.coupleCoords) && config.coupleCoords.length > 0) {
       config.coupleCoords.forEach((pt, idx) => {
         stars.push({
@@ -1070,7 +1096,32 @@
           phase: rng() * 6.28
         });
       });
-    } else {
+    } else if (!isMulti && mode === 'streak' && Array.isArray(config.constellationTemplates) && config.constellationTemplates.length > 0) {
+      // 第 1 局：可辨认星座轮廓模板 + 轻微随机扰动
+      const pickRng = mulberry32((seed ^ 0x7f4a7c15) >>> 0);
+      const keys = config.constellationTemplates.filter(k => OPENING_TEMPLATES[k]);
+      const tplKey = keys.length ? keys[Math.floor(pickRng() * keys.length)] : null;
+      if (tplKey) {
+        constellationKey = tplKey;
+        OPENING_TEMPLATES[tplKey].forEach(pt => {
+          const jx = (rng() - 0.5) * 0.05;
+          const jy = (rng() - 0.5) * 0.04;
+          const nx = Math.max(0, Math.min(1, pt[0] + jx));
+          const ny = Math.max(0, Math.min(1, pt[1] + jy));
+          stars.push({
+            id: stars.length,
+            x: padX + nx * uw,
+            y: padTop + ny * uh,
+            golden: false,
+            pulsar: false,
+            pulsarUsed: false,
+            phase: rng() * 6.28
+          });
+        });
+      }
+    }
+
+    if (stars.length === 0) {
       const target = config.starCount;
       const minD = isMulti
         ? config.minD
@@ -1247,6 +1298,13 @@
       rewindsUsed: 0,
       _openingRolled: false,
       _rewindCheckpoint: null,
+      constellationKey,
+      microGoal: config.microGoal
+        ? { id: config.microGoal.id, type: config.microGoal.type, target: config.microGoal.target, label: config.microGoal.label, desc: config.microGoal.desc, reward: Object.assign({}, config.microGoal.reward), progress: 0, done: false, awarded: false }
+        : null,
+      microGoalResult: null,
+      stardustBonus: 0,
+      starBonus: 0,
       winner: 0,
       nebulaSizes: {},
       nebulaWinner: null,
@@ -1316,6 +1374,34 @@
     return best;
   }
 
+  // 单局微目标判定：终局结算时调用，完成则给予星级与星尘加成
+  function evaluateMicroGoal(state) {
+    const g = state && state.microGoal;
+    if (!g) return null;
+    if (g.type === 'double_strike') {
+      g.done = (g.progress || 0) >= g.target;
+    } else if (g.type === 'lead_finish') {
+      const lead = (state.scores[1] || 0) - (state.scores[2] || 0);
+      g.progress = Math.max(0, lead);
+      g.done = lead >= g.target;
+    }
+    if (g.done && !g.awarded) {
+      g.awarded = true;
+      state.starBonus = (state.starBonus || 0) + ((g.reward && g.reward.stars) || 0);
+      state.stardustBonus = (state.stardustBonus || 0) + ((g.reward && g.reward.stardust) || 0);
+    }
+    state.microGoalResult = {
+      id: g.id,
+      type: g.type,
+      label: g.label,
+      done: g.done,
+      progress: g.progress || 0,
+      target: g.target,
+      reward: g.done ? Object.assign({}, g.reward) : { stars: 0, stardust: 0 }
+    };
+    return state.microGoalResult;
+  }
+
   function finalizeMatch(state) {
     if (!state) return state;
     if (state.finalized) {
@@ -1372,6 +1458,8 @@
       }
     }
     state.winner = leaders.length === 1 ? leaders[0] : 0;
+
+    evaluateMicroGoal(state);
 
     if ((state.mode === 'streak' || state.mode === 'daily') && state.winner === 1 && !state.winBonusAwarded) {
       const winBonus = getScoreRules().calcWinBonus(state.stageNum || 1);
@@ -1532,15 +1620,14 @@
       let raw = nextFairDie(state, seat);
       if (state.mode === 'tutorial') {
         raw = 1;
-      } else if (state.mode === 'streak' && state.stageNum === 1 && seat === 1 && !state._openingRolled) {
+      } else if (state.mode === 'streak' && state.stageNum === 1 && seat === 1 && !state._openingRolled && !(state.config && state.config.playerOpeningBoost === false)) {
         state._openingRolled = true;
         raw = (raw % 2 === 0) ? 4 : 3;
       } else if (state.mode === 'streak' && seat === 2) {
-        if (state.stageNum === 1) {
-          raw = (raw % 2) + 1;
-        } else if (state.stageNum === 2) {
-          raw = (raw % 3) + 1;
-        }
+        const legacyCap = state.stageNum === 1 ? 2 : state.stageNum === 2 ? 3 : 6;
+        const cap = state.config && typeof state.config.aiDiceMax === 'number' ? state.config.aiDiceMax : legacyCap;
+        if (cap < 6) raw = (raw % cap) + 1;
+        else if (raw === 6 && state.config && typeof state.config.aiDiceSixAs === 'number') raw = state.config.aiDiceSixAs;
       }
       const banked = (state.banked && state.banked[seat]) || 0;
       state.banked[seat] = 0;
@@ -1846,6 +1933,14 @@
         }
       }
 
+      if (seat === 1 && state.microGoal && state.microGoal.type === 'double_strike' && claimedTriangles.length >= 2) {
+        state.microGoal.progress = (state.microGoal.progress || 0) + 1;
+        if (!state.microGoal.done && state.microGoal.progress >= state.microGoal.target) {
+          state.microGoal.done = true;
+          events.push({ type: 'micro_goal_progress', seat, goalId: state.microGoal.id, progress: state.microGoal.progress, target: state.microGoal.target });
+        }
+      }
+
       events.push({
         type: 'edge_drawn',
         seat,
@@ -2036,6 +2131,13 @@
       ? state.config.aiTier
       : 0;
 
+    if (cfgTier >= 5) {
+      return {
+        tier: 5, beamWidth: 18, minimaxWidth: 14, useBridgeLookahead: true, useEndgamePressure: true,
+        minimaxWeight: 1.1, feedPenaltyWeight: 28.0, feedFatalWeight: 2.0, assimWeight: 1.55, blockWeight: 1.9,
+        bridgeBlockWeight: 1.9, threatKeep: 14, endgameSolveEdges: 8, endgameNodeBudget: 6000, flawRate: 0.0, tieEpsilon: 0.08
+      };
+    }
     if (cfgTier === 4 || effectiveSkill >= 0.96) {
       return {
         tier: 4, beamWidth: 10, minimaxWidth: 8, useBridgeLookahead: true, useEndgamePressure: true,
@@ -2098,6 +2200,93 @@
     return best1 + 0.35 * best2;
   }
 
+  // Exact alpha-beta endgame solver (score-diff from `seat` perspective). Future turns assume 3 steps
+  // (dice mean), capped by remaining legal edges. Returns [u, v] or null when node budget is exhausted.
+  function solveEndgameExact(state, rootMoves, adj, seat, oppSeat, threshold, nodeBudget) {
+    const stars = state.stars;
+    const n = stars.length;
+    const FUTURE_STEPS = 3;
+    let nodes = 0;
+    let aborted = false;
+
+    function ownershipDiff(tris) {
+      let d = 0;
+      for (let i = 0; i < tris.length; i++) {
+        d += tris[i].owner === seat ? tris[i].points : -tris[i].points;
+      }
+      return d;
+    }
+
+    function search(moves, tris, bonus, side, steps, combo, alpha, beta, depth) {
+      if (aborted) return 0;
+      if (++nodes > nodeBudget) { aborted = true; return 0; }
+      if (moves.length === 0) return ownershipDiff(tris) + bonus;
+      const maximizing = side === seat;
+      let best = maximizing ? -Infinity : Infinity;
+      let bestMove = null;
+      for (let i = 0; i < moves.length; i++) {
+        const u = moves[i][0], v = moves[i][1];
+        const newTris = findNewTrianglesFast(stars, adj, n, u, v);
+        adj[u * n + v] = 1; adj[v * n + u] = 1;
+        let nextTris = tris;
+        let nextBonus = bonus;
+        let nextCombo = combo;
+        let pulsarGain = 0;
+        let usedStars = null;
+        if (newTris.length > 0) {
+          nextTris = buildNextTrianglesFast(tris, newTris, side, threshold);
+          nextCombo = combo + newTris.length;
+          if (nextCombo >= 2) {
+            const cb = Math.min(newTris.length, nextCombo - 1);
+            nextBonus += maximizing ? cb : -cb;
+          }
+          for (let t = 0; t < newTris.length; t++) {
+            const ids = [newTris[t].a, newTris[t].b, newTris[t].c];
+            for (let q = 0; q < 3; q++) {
+              const s = stars[ids[q]];
+              if (s.pulsar && !s.pulsarUsed) {
+                s.pulsarUsed = true;
+                pulsarGain++;
+                (usedStars || (usedStars = [])).push(s);
+              }
+            }
+          }
+        }
+        const nm = filterMovesAfterEdge(stars, moves, u, v);
+        let val;
+        if (nm.length === 0) {
+          val = ownershipDiff(nextTris) + nextBonus;
+        } else {
+          const ns = steps - 1 + pulsarGain;
+          if (ns > 0) {
+            val = search(nm, nextTris, nextBonus, side, Math.min(ns, nm.length), nextCombo, alpha, beta, depth + 1);
+          } else {
+            val = search(nm, nextTris, nextBonus, side === seat ? oppSeat : seat, Math.min(FUTURE_STEPS, nm.length), 0, alpha, beta, depth + 1);
+          }
+        }
+        adj[u * n + v] = 0; adj[v * n + u] = 0;
+        if (usedStars) for (let q = 0; q < usedStars.length; q++) usedStars[q].pulsarUsed = false;
+        if (aborted) return 0;
+
+        if (maximizing) {
+          if (val > best) { best = val; bestMove = moves[i]; }
+          if (best > alpha) alpha = best;
+        } else {
+          if (val < best) { best = val; bestMove = moves[i]; }
+          if (best < beta) beta = best;
+        }
+        if (alpha >= beta) break;
+      }
+      if (depth === 0) rootBest = bestMove;
+      return best;
+    }
+
+    let rootBest = null;
+    const steps = Math.min(Math.max(1, state.stepsLeft || 1), rootMoves.length);
+    search(rootMoves, state.triangles, 0, seat, steps, state.turnCombo || 0, -Infinity, Infinity, 0);
+    return aborted ? null : rootBest;
+  }
+
   function chooseBestMove(state, skill) {
     if (!state || state.phase === 'ended') return null;
     const moves = getAllValidMoves(state);
@@ -2138,8 +2327,15 @@
       validMat[v * n + u] = 1;
     }
 
+    // Tier 5: exact endgame solve when few legal edges remain
+    if (profile.endgameSolveEdges && moves.length <= profile.endgameSolveEdges) {
+      const solved = solveEndgameExact(state, moves, adj, seat, oppSeat, threshold, profile.endgameNodeBudget || 2500);
+      if (solved) return { type: 'edge', a: solved[0], b: solved[1] };
+    }
+
     // Precompute opponent immediate/assimilation threat edges for blocking & interception
     const oppThreats = [];
+    const threatKeep = profile.threatKeep || 8;
     const oppThreatByIdx = new Float64Array(moves.length);
     if (profile.blockWeight > 0) {
       for (let i = 0; i < moves.length; i++) {
@@ -2161,13 +2357,16 @@
           oppThreats.push({ u, v, val: threatVal });
         }
       }
-      if (oppThreats.length > 8) {
+      if (oppThreats.length > threatKeep) {
         oppThreats.sort((a, b) => b.val - a.val);
-        oppThreats.length = 8;
+        oppThreats.length = threatKeep;
       }
     }
 
     // Core 1-ply evaluator reusable for both step 1 and step 2 of beam search
+    const feedFatalW = typeof profile.feedFatalWeight === 'number' ? profile.feedFatalWeight : 1.0;
+    const bridgeBlockW = typeof profile.bridgeBlockWeight === 'number' ? profile.bridgeBlockWeight : 1.0;
+    const step2W = typeof profile.step2Weight === 'number' ? profile.step2Weight : 0.94;
     function evaluateSingleMove(curAdj, curValidMat, curMoves, curTriangles, curStepsLeft, curTurnCombo, u, v, threatSelfVal, checkThreats, isStep2) {
       const tris = findNewTrianglesFast(stars, curAdj, n, u, v);
       let triPts = 0;
@@ -2310,14 +2509,14 @@
       if (stepsAfter === 0 && totalFeedPts > 0) {
         feedPenalty = totalFeedPts * profile.feedPenaltyWeight;
         if (isFatalFeed) {
-          feedPenalty += (maxSingleFeed * 6.0 + 8.0);
+          feedPenalty += (maxSingleFeed * 6.0 + 8.0) * feedFatalW;
         }
       } else if (residualFeed > 0) {
         feedPenalty = residualFeed * profile.feedPenaltyWeight * 0.75;
       }
 
       const bridgeW = typeof profile.bridgeWeight === 'number' ? profile.bridgeWeight : 5.0;
-      const step2Discount = isStep2 ? 0.35 : 1.0;
+      const step2Discount = isStep2 ? (profile.step2Discount || 0.35) : 1.0;
       const bridgeBonus = (stepsAfter >= 1 && profile.useBridgeLookahead)
         ? bestBridgeVal * bridgeW * step2Discount
         : 0;
@@ -2334,7 +2533,7 @@
             const th = oppThreats[ti];
             if (th.u === u || th.u === v || th.v === u || th.v === v) continue;
             if (segIntersect(A, B, stars[th.u], stars[th.v])) {
-              blockBonus += th.val * profile.blockWeight * 3.8;
+              blockBonus += th.val * profile.blockWeight * 3.8 * bridgeBlockW;
             }
           }
         }
@@ -2425,7 +2624,7 @@
         }
 
         if (bestStep2) {
-          cand.score = cand.immediateScore + 0.94 * bestStep2.score + cand.blockBonus * 0.55;
+          cand.score = cand.immediateScore + step2W * bestStep2.score + cand.blockBonus * 0.55;
           cand._bestStep2 = bestStep2;
           cand._postAdj = nextAdj;
           cand._postMoves = nextMoves;
@@ -2536,6 +2735,8 @@
     computeStandings,
     finalizeMatch,
     applyAction,
-    chooseBestMove
+    chooseBestMove,
+    evaluateMicroGoal,
+    OPENING_TEMPLATES
   };
 });

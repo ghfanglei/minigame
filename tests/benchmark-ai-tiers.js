@@ -15,13 +15,15 @@ const { performance } = require('node:perf_hooks');
 const Engine = require('../engine.js');
 const StreakConfig = require('../src/core/streak-config.js');
 
-const GAMES_PER_MATCHUP = 20;
+const GAMES_PER_MATCHUP = Number(process.env.BENCH_GAMES) || 100;
 
 const TIER_CONFIGS = [
-  { tier: 1, label: 'Tier 1 (爱打盹的小猫头鹰 · 第1-2局)', stages: [1, 2] },
-  { tier: 2, label: 'Tier 2 (迷路的小狐狸 · 第3-4局)', stages: [3, 4] },
-  { tier: 3, label: 'Tier 3 (守灯塔的老人 · 第5-7局)', stages: [5, 6, 7] },
-  { tier: 4, label: 'Tier 4 (云端织星猫 · 第8+局)', stages: [8, 9, 10] }
+  { tier: 0, label: '第1局 (正式开局 · 12星+曜金+脉冲)', stages: [1], fairKey: 'OPENING' },
+  { tier: 1, label: 'Tier 1 (爱打盹的小猫头鹰 · 第2局)', stages: [2], fairKey: 'GLIMMER' },
+  { tier: 2, label: 'Tier 2 (迷路的小狐狸 · 第3-4局)', stages: [3, 4], fairKey: 'STARLIGHT' },
+  { tier: 3, label: 'Tier 3 (守灯塔的老人 · 第5-7局)', stages: [5, 6, 7], fairKey: 'STAR' },
+  { tier: 4, label: 'Tier 4 (云端织星猫 · 第8-11局)', stages: [8, 9, 10, 11], fairKey: 'NEBULA' },
+  { tier: 5, label: 'Tier 5 (天穹 · 第12+局)', stages: [12, 13, 14], fairKey: 'ZENITH' }
 ];
 
 function shareEdge(t1, t2) {
@@ -218,14 +220,7 @@ function evaluateMatchup(tierCfg, opponentName, playerBotFn, fairStageNum) {
   let totalTurnEndQuiet = 0;
   let totalFeed = 0;
 
-  const tierMap = [
-    null,
-    StreakConfig.AI_DIFFICULTY_TIERS.GLIMMER,
-    StreakConfig.AI_DIFFICULTY_TIERS.STARLIGHT,
-    StreakConfig.AI_DIFFICULTY_TIERS.STAR,
-    StreakConfig.AI_DIFFICULTY_TIERS.NEBULA
-  ];
-  const overrideTierObj = fairStageNum ? tierMap[tierCfg.tier] : null;
+  const overrideTierObj = fairStageNum ? StreakConfig.AI_DIFFICULTY_TIERS[tierCfg.fairKey] : null;
 
   for (let g = 0; g < GAMES_PER_MATCHUP; g++) {
     const stageNum = fairStageNum || tierCfg.stages[g % tierCfg.stages.length];
@@ -290,13 +285,27 @@ function printTable(title, rows) {
   }
 }
 
-const blindRows = TIER_CONFIGS.map(cfg => evaluateMatchup(cfg, '无脑贪心/随机玩家', pickBlindGreedyMove));
-const thinkRows = TIER_CONFIGS.map(cfg => evaluateMatchup(cfg, '中等思考策略玩家', pickThinkingPlayerMove));
-const fairRows = TIER_CONFIGS.map(cfg => evaluateMatchup(cfg, '公平盘面思考玩家(Stage5)', pickThinkingPlayerMove, 5));
+const ONLY_TIERS = process.env.BENCH_TIERS ? process.env.BENCH_TIERS.split(',').map(Number) : null;
+const ONLY_THINK = process.env.BENCH_ONLY_THINK === '1';
+const ACTIVE_TIERS = ONLY_TIERS ? TIER_CONFIGS.filter(c => ONLY_TIERS.includes(c.tier)) : TIER_CONFIGS;
+
+const blindRows = ONLY_THINK ? [] : ACTIVE_TIERS.map(cfg => evaluateMatchup(cfg, '无脑贪心/随机玩家', pickBlindGreedyMove));
+const thinkRows = ACTIVE_TIERS.map(cfg => evaluateMatchup(cfg, '中等思考策略玩家', pickThinkingPlayerMove));
+const fairRows = ONLY_THINK ? [] : ACTIVE_TIERS.map(cfg => evaluateMatchup(cfg, '公平盘面思考玩家(Stage5)', pickThinkingPlayerMove, 5));
+
+if (ONLY_THINK || ONLY_TIERS) {
+  printTable('对照组 B（调参模式）', thinkRows);
+  console.log(`[调参模式] 峰值耗时: ${Math.max(...thinkRows.map(r => r.maxMs)).toFixed(2)}ms`);
+  process.exit(0);
+}
 
 printTable('对照组 A：连胜实局 AI vs 纯随机/无脑贪心玩家', blindRows);
 printTable('对照组 B：连胜实局 AI vs 中等思考策略玩家', thinkRows);
 printTable('对照组 C：同盘面公平骰子纯棋力梯度 (Stage 5 vs 中等思考玩家)', fairRows);
+
+// 动态难度：玩家连赢 2 局后，AI 上调一档（以第 3 局 Tier 2 -> Tier 3 为例）
+const boostCheck = StreakConfig.getStageProfile(3, 1, { consecutiveWins: 2 });
+console.log(`\n[动态难度] 第3局 连赢2局后 AI 档位: base T${boostCheck.baseAiTier} -> T${boostCheck.aiTier} (dynamicBoost=${boostCheck.dynamicBoost})`);
 
 const allRows = blindRows.concat(thinkRows, fairRows);
 const globalMaxMs = Math.max(...allRows.map(r => r.maxMs));
@@ -304,21 +313,30 @@ const globalAvgMs = allRows.reduce((s, r) => s + r.avgMs, 0) / allRows.length;
 
 console.log(`\n[性能汇总] 全局单步平均耗时: ${globalAvgMs.toFixed(2)}ms | 全局峰值耗时: ${globalMaxMs.toFixed(2)}ms (预算 < 30ms)`);
 
+const byTier = t => thinkRows.find(r => r.tier === t);
 let failed = false;
 if (globalMaxMs >= 30) {
   console.error(`[FAIL] 峰值耗时 ${globalMaxMs.toFixed(2)}ms 超出 30ms 预算!`);
   failed = true;
 }
+if (byTier(0).aiWinRate < 55 || byTier(0).aiWinRate > 65) {
+  console.error(`[FAIL] 第1局 对阵思考玩家胜率 ${byTier(0).aiWinRate.toFixed(1)}% 不在 55%~65%!`);
+  failed = true;
+}
+if (byTier(3).aiWinRate < 70) {
+  console.error(`[FAIL] Tier 3 对阵思考玩家胜率 ${byTier(3).aiWinRate.toFixed(1)}% < 70%!`);
+  failed = true;
+}
+if (byTier(4).aiWinRate < 85) {
+  console.error(`[FAIL] Tier 4 对阵思考玩家胜率 ${byTier(4).aiWinRate.toFixed(1)}% < 85%!`);
+  failed = true;
+}
+if (byTier(5).aiWinRate < byTier(4).aiWinRate - 5) {
+  console.error(`[FAIL] Tier 5 胜率 (${byTier(5).aiWinRate.toFixed(1)}%) 明显低于 Tier 4 (${byTier(4).aiWinRate.toFixed(1)}%)!`);
+  failed = true;
+}
 if (blindRows[0].aiWinRate < 70) {
-  console.error(`[FAIL] Tier 1 对阵无脑玩家胜率 ${blindRows[0].aiWinRate.toFixed(1)}% < 70%!`);
-  failed = true;
-}
-if (thinkRows[0].aiWinRate >= 85) {
-  console.error(`[FAIL] Tier 1 对阵思考玩家胜率过高 (${thinkRows[0].aiWinRate.toFixed(1)}%), 挫败感过强!`);
-  failed = true;
-}
-if (thinkRows[3].aiWinRate <= thinkRows[0].aiWinRate) {
-  console.error(`[FAIL] Tier 4 对阵思考玩家胜率 (${thinkRows[3].aiWinRate.toFixed(1)}%) 未高于 Tier 1 (${thinkRows[0].aiWinRate.toFixed(1)}%)!`);
+  console.error(`[FAIL] 第1局 对阵无脑玩家胜率 ${blindRows[0].aiWinRate.toFixed(1)}% < 70%!`);
   failed = true;
 }
 

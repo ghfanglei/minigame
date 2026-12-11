@@ -37,6 +37,36 @@
   };
 
   const AI_DIFFICULTY_TIERS = {
+    // 正式连胜第 1 局专用档位：无随机失误、深度 2（对齐原 Tier 3 水平），对外仍属 tier 1（微光 / 小猫头鹰）。
+    OPENING: {
+      tier: 1,
+      key: 'glimmer',
+      name: '微光',
+      rivalId: 'sleepy_owl',
+      thinkDelayMs: 560,
+      searchDepth: 2,
+      aiDiceMax: 6,
+      aiDiceSixAs: 3,
+      playerOpeningBoost: true,
+      aiLevel: 0.9,
+      randomFlawRate: 0.0,
+      mechanismCount: 0,
+      starCount: 12,
+      aiProfile: {
+        tier: 3,
+        beamWidth: 14,
+        minimaxWidth: 12,
+        useBridgeLookahead: true,
+        bridgeWeight: 7.5,
+        useEndgamePressure: true,
+        minimaxWeight: 1.0,
+        feedPenaltyWeight: 17.0,
+        assimWeight: 1.3,
+        blockWeight: 1.4,
+        flawRate: 0.0,
+        tieEpsilon: 0.25
+      }
+    },
     GLIMMER: {
       tier: 1,
       key: 'glimmer',
@@ -102,17 +132,21 @@
       starCount: 13,
       aiProfile: {
         tier: 3,
-        beamWidth: 10,
-        minimaxWidth: 0,
+        beamWidth: 14,
+        minimaxWidth: 12,
         useBridgeLookahead: true,
-        bridgeWeight: 7.5,
+        bridgeWeight: 8.2,
+        step2Weight: 1.0,
         useEndgamePressure: true,
-        minimaxWeight: 0,
-        feedPenaltyWeight: 17.0,
-        assimWeight: 1.3,
-        blockWeight: 1.4,
+        minimaxWeight: 1.0,
+        feedPenaltyWeight: 22.0,
+        feedFatalWeight: 1.5,
+        assimWeight: 1.4,
+        blockWeight: 1.6,
+        bridgeBlockWeight: 1.4,
+        threatKeep: 12,
         flawRate: 0.0,
-        tieEpsilon: 0.25
+        tieEpsilon: 0.15
       }
     },
     NEBULA: {
@@ -128,20 +162,91 @@
       starCount: 15,
       aiProfile: {
         tier: 4,
-        beamWidth: 12,
-        minimaxWidth: 10,
+        beamWidth: 18,
+        minimaxWidth: 14,
         useBridgeLookahead: true,
-        bridgeWeight: 8.0,
+        bridgeWeight: 9.0,
+        step2Weight: 1.0,
         useEndgamePressure: true,
-        minimaxWeight: 0.95,
-        feedPenaltyWeight: 18.5,
-        assimWeight: 1.4,
-        blockWeight: 1.55,
+        minimaxWeight: 1.3,
+        feedPenaltyWeight: 26.0,
+        feedFatalWeight: 1.8,
+        assimWeight: 1.5,
+        blockWeight: 1.8,
+        bridgeBlockWeight: 1.7,
+        threatKeep: 14,
         flawRate: 0.0,
-        tieEpsilon: 0.15
+        tieEpsilon: 0.1
+      }
+    },
+    ZENITH: {
+      tier: 5,
+      key: 'zenith',
+      name: '天穹',
+      rivalId: 'cloud_weaver_cat',
+      thinkDelayMs: 340,
+      searchDepth: 4,
+      aiLevel: 1.0,
+      randomFlawRate: 0.0,
+      mechanismCount: 2,
+      starCount: 15,
+      aiProfile: {
+        tier: 5,
+        beamWidth: 18,
+        minimaxWidth: 14,
+        useBridgeLookahead: true,
+        bridgeWeight: 9.0,
+        step2Weight: 1.0,
+        useEndgamePressure: true,
+        minimaxWeight: 1.1,
+        feedPenaltyWeight: 28.0,
+        feedFatalWeight: 2.0,
+        assimWeight: 1.55,
+        blockWeight: 1.9,
+        bridgeBlockWeight: 1.9,
+        threatKeep: 14,
+        endgameSolveEdges: 8,
+        endgameNodeBudget: 2500,
+        flawRate: 0.0,
+        tieEpsilon: 0.08
       }
     }
   };
+
+  // 档位编号 -> 档位对象（用于动态难度上调一档）
+  const TIER_BY_NUMBER = {
+    1: AI_DIFFICULTY_TIERS.GLIMMER,
+    2: AI_DIFFICULTY_TIERS.STARLIGHT,
+    3: AI_DIFFICULTY_TIERS.STAR,
+    4: AI_DIFFICULTY_TIERS.NEBULA,
+    5: AI_DIFFICULTY_TIERS.ZENITH
+  };
+  const MAX_AI_TIER = 5;
+  const DYNAMIC_BOOST_WIN_STREAK = 2;
+
+  // 第 1 局可辨认星座轮廓模板列表（坐标在 engine.js 中，由 seed 选择）
+  const OPENING_CONSTELLATION_TEMPLATES = ['origami_boat', 'lantern', 'paper_kite'];
+
+  // 单局微目标：完成后给予额外星级与星尘
+  const MICRO_GOAL_TYPES = {
+    double_strike: { label: '一笔双响', desc: '用同一条连线一次点亮 2 个三角形' },
+    lead_finish: { label: '领先收官', desc: '终局领先对手至少 {target} 分' }
+  };
+
+  function getMicroGoal(stageNum) {
+    const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
+    const type = (stage === 1 || stage % 2 === 1) ? 'double_strike' : 'lead_finish';
+    const target = type === 'double_strike' ? 1 : 3;
+    const meta = MICRO_GOAL_TYPES[type];
+    return {
+      id: type + '_' + stage,
+      type: type,
+      target: target,
+      label: type === 'double_strike' ? meta.label + ' ' + target + ' 次' : meta.label + ' ' + target + ' 分',
+      desc: meta.desc.replace('{target}', String(target)),
+      reward: { stars: 1, stardust: 30 + 5 * (stage - 1) }
+    };
+  }
 
   const MECHANISM_LABELS = {
     golden: '曜金双倍星',
@@ -317,32 +422,50 @@
     return [first, second];
   }
 
-  function getStageProfile(stageNum, seed) {
+  function getStageProfile(stageNum, seed, opts) {
     const stage = Math.max(1, Math.floor(Number(stageNum) || 1));
     const sSeed = seed == null ? 1 : (seed >>> 0);
+    const consecutiveWins = Math.max(0, Math.floor(Number(opts && opts.consecutiveWins) || 0));
 
     let tier;
     let starCount;
-    if (stage <= 2) {
+    if (stage === 1) {
+      tier = AI_DIFFICULTY_TIERS.OPENING;
+      starCount = 12;
+    } else if (stage <= 2) {
       tier = AI_DIFFICULTY_TIERS.GLIMMER;
-      starCount = stage === 1 ? 8 : 9;
+      starCount = 9;
     } else if (stage <= 4) {
       tier = AI_DIFFICULTY_TIERS.STARLIGHT;
       starCount = stage === 3 ? 10 : 11;
     } else if (stage <= 7) {
       tier = AI_DIFFICULTY_TIERS.STAR;
       starCount = 13;
-    } else {
+    } else if (stage <= 11) {
       tier = AI_DIFFICULTY_TIERS.NEBULA;
       starCount = 15;
+    } else {
+      tier = AI_DIFFICULTY_TIERS.ZENITH;
+      starCount = 15;
+    }
+
+    // 动态难度微调：玩家连续赢下 2 局后，下一局 AI 临时上调一档（上限 Tier 5）
+    let dynamicBoost = false;
+    let baseTierNo = tier.tier;
+    if (stage >= 2 && consecutiveWins >= DYNAMIC_BOOST_WIN_STREAK && tier.tier < MAX_AI_TIER) {
+      tier = TIER_BY_NUMBER[tier.tier + 1];
+      dynamicBoost = true;
     }
 
     const mechanisms = pickMechanisms(stage, sSeed);
     const has = function (k) { return mechanisms.indexOf(k) !== -1; };
+    const isOpening = stage === 1;
 
     return {
       stage: stage,
       aiTier: tier.tier,
+      baseAiTier: baseTierNo,
+      dynamicBoost: dynamicBoost,
       rivalId: tier.rivalId,
       key: tier.key,
       name: tier.name,
@@ -355,8 +478,14 @@
       starCount: starCount,
       mechanisms: mechanisms,
       mechanismLabels: mechanisms.map(function (m) { return MECHANISM_LABELS[m] || m; }),
-      goldenCount: has('golden') ? 2 : (stage >= 5 ? 1 : 0),
-      pulsarCount: has('pulsar') ? 2 : (stage >= 6 ? 1 : 0),
+      subtitle: isOpening ? '星座轮廓 · 曜金双倍星 · 脉冲连击星' : null,
+      constellationTemplates: isOpening ? OPENING_CONSTELLATION_TEMPLATES.slice() : null,
+      microGoal: getMicroGoal(stage),
+      aiDiceMax: isOpening ? tier.aiDiceMax : undefined,
+      aiDiceSixAs: isOpening ? tier.aiDiceSixAs : undefined,
+      playerOpeningBoost: isOpening ? tier.playerOpeningBoost : undefined,
+      goldenCount: isOpening ? 1 : (has('golden') ? 2 : (stage >= 5 ? 1 : 0)),
+      pulsarCount: isOpening ? 1 : (has('pulsar') ? 2 : (stage >= 6 ? 1 : 0)),
       voidCount: has('void') ? 2 : 0,
       twinCount: has('twin') ? 2 : 0,
       burstCount: has('burst') ? 2 : 0,
@@ -390,6 +519,10 @@
   return {
     SCORE_RULES: SCORE_RULES,
     AI_DIFFICULTY_TIERS: AI_DIFFICULTY_TIERS,
+    MAX_AI_TIER: MAX_AI_TIER,
+    DYNAMIC_BOOST_WIN_STREAK: DYNAMIC_BOOST_WIN_STREAK,
+    MICRO_GOAL_TYPES: MICRO_GOAL_TYPES,
+    getMicroGoal: getMicroGoal,
     MECHANISM_LABELS: MECHANISM_LABELS,
     GENTLE_ENDINGS: GENTLE_ENDINGS,
     HONOR_TITLES: HONOR_TITLES,
