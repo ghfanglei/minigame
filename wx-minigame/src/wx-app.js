@@ -627,13 +627,70 @@ function createWeChatApp(options = {}) {
     return true;
   }
 
+  function exportCanvasToTempFilePath(targetCanvas, opts = {}) {
+    if (!targetCanvas) {
+      if (typeof opts.fail === 'function') opts.fail(new Error('missing_canvas'));
+      return;
+    }
+    const payload = {
+      x: opts.x || 0,
+      y: opts.y || 0,
+      width: opts.width || targetCanvas.width,
+      height: opts.height || targetCanvas.height,
+      destWidth: opts.destWidth || targetCanvas.width,
+      destHeight: opts.destHeight || targetCanvas.height,
+      fileType: opts.fileType || 'jpg',
+      quality: opts.quality != null ? opts.quality : 0.92,
+      success: opts.success,
+      fail: opts.fail
+    };
+    if (typeof targetCanvas.toTempFilePath === 'function') {
+      targetCanvas.toTempFilePath(payload);
+      return;
+    }
+    if (typeof targetCanvas.toTempFilePathSync === 'function') {
+      try {
+        const tempFilePath = targetCanvas.toTempFilePathSync(payload);
+        if (tempFilePath && typeof opts.success === 'function') {
+          opts.success({ tempFilePath });
+          return;
+        }
+      } catch (err) {
+        if (typeof opts.fail === 'function') opts.fail(err);
+        return;
+      }
+    }
+    if (wxEnv && typeof wxEnv.canvasToTempFilePath === 'function') {
+      wxEnv.canvasToTempFilePath(Object.assign({ canvas: targetCanvas }, payload));
+      return;
+    }
+    if (typeof opts.fail === 'function') opts.fail(new Error('export_unsupported'));
+  }
+
+  function previewPosterFallback(tempFilePath) {
+    if (wxEnv && typeof wxEnv.previewImage === 'function' && tempFilePath) {
+      wxEnv.previewImage({
+        urls: [tempFilePath],
+        current: tempFilePath,
+        success: () => {
+          showToast('长按海报即可保存相册或转发好友', 3000);
+        },
+        fail: () => {
+          showToast('海报已生成，请稍后重试');
+        }
+      });
+      return true;
+    }
+    return false;
+  }
+
   function saveTempImageToPhotosAlbum(tempFilePath, successMsg = '星图已保存至相册') {
     if (!tempFilePath) {
       showToast('星图导出失败');
       return;
     }
     if (!wxEnv || typeof wxEnv.saveImageToPhotosAlbum !== 'function') {
-      showToast('星图已生成');
+      if (!previewPosterFallback(tempFilePath)) showToast('星图已生成');
       return;
     }
     wxEnv.saveImageToPhotosAlbum({
@@ -648,32 +705,18 @@ function createWeChatApp(options = {}) {
           showToast('已取消保存');
           return;
         }
-        const isAuthDeny = msg.includes('auth') || msg.includes('deny') || msg.includes('authorize') || msg.includes('permission');
-        if (isAuthDeny && typeof wxEnv.showModal === 'function' && typeof wxEnv.openSetting === 'function') {
-          wxEnv.showModal({
-            title: '需要相册权限',
-            content: '开启相册写入权限后即可保存高清星图，是否前往设置开启？',
-            confirmText: '去设置',
-            cancelText: '暂不',
-            success: (mRes) => {
-              if (mRes && mRes.confirm) {
-                wxEnv.openSetting({
-                  success: (sRes) => {
-                    if (sRes && sRes.authSetting && sRes.authSetting['scope.writePhotosAlbum']) {
-                      wxEnv.saveImageToPhotosAlbum({
-                        filePath: tempFilePath,
-                        success: () => { audio.stamp(); showToast(successMsg); },
-                        fail: () => { showToast('保存失败，请重试'); }
-                      });
-                    }
-                  }
-                });
-              }
-            }
-          });
-        } else {
-          showToast('请在设置中开启相册权限后重试');
+        // If privacy policy doesn't yet declare writePhotosAlbum, open native full-screen preview so user can long-press save/share immediately
+        if (msg.includes('privacy')) {
+          if (!previewPosterFallback(tempFilePath)) {
+            showToast('请在后台隐私指引中补充相册写入权限');
+          }
+          return;
         }
+        // Otherwise fallback to native previewImage (zero permission barrier) so saving never hits a dead end
+        if (previewPosterFallback(tempFilePath)) {
+          return;
+        }
+        showToast('请在设置中开启相册权限后重试');
       }
     });
   }
@@ -810,7 +853,7 @@ function createWeChatApp(options = {}) {
   }
 
   function saveCosmosPosterToAlbum(entry) {
-    if (!wxEnv || typeof wxEnv.createCanvas !== 'function' || typeof wxEnv.canvasToTempFilePath !== 'function') {
+    if (!wxEnv || typeof wxEnv.createCanvas !== 'function') {
       showToast('请在微信中保存今日星讯海报');
       return;
     }
@@ -996,10 +1039,9 @@ function createWeChatApp(options = {}) {
       pctx.restore();
       pctx.restore();
 
-      wxEnv.canvasToTempFilePath({
-        canvas: poster,
+      exportCanvasToTempFilePath(poster, {
         x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph,
-        fileType: 'png',
+        fileType: 'jpg', quality: 0.92,
         success(res) {
           saveTempImageToPhotosAlbum(res && res.tempFilePath, '今日星讯海报已保存到相册');
         },
@@ -1011,7 +1053,7 @@ function createWeChatApp(options = {}) {
   }
 
   function saveCollectionPosterToAlbum(opts = {}) {
-    if (!wxEnv || typeof wxEnv.createCanvas !== 'function' || typeof wxEnv.canvasToTempFilePath !== 'function') {
+    if (!wxEnv || typeof wxEnv.createCanvas !== 'function') {
       showToast('请在微信中保存高清星图');
       return;
     }
@@ -1162,8 +1204,8 @@ function createWeChatApp(options = {}) {
       }
       pctx.restore();
 
-      wxEnv.canvasToTempFilePath({
-        canvas: poster, x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph, fileType: 'jpg', quality: 0.92,
+      exportCanvasToTempFilePath(poster, {
+        x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph, fileType: 'jpg', quality: 0.92,
         success: (res) => {
           saveTempImageToPhotosAlbum(res && res.tempFilePath, '星图已保存至相册');
         },
@@ -2334,7 +2376,7 @@ function createWeChatApp(options = {}) {
   }
 
   function saveCouplePosterToAlbum(info) {
-    if (!wxEnv || typeof wxEnv.createCanvas !== 'function' || typeof wxEnv.canvasToTempFilePath !== 'function') {
+    if (!wxEnv || typeof wxEnv.createCanvas !== 'function') {
       showToast('请在微信中保存双人纪念图');
       return;
     }
@@ -2407,8 +2449,8 @@ function createWeChatApp(options = {}) {
       pctx.fillText((info && info.galleryPlaque) || formatCoupleDatePlaque(new Date()), pw / 2, cardY + cardH - 64);
       pctx.restore();
 
-      wxEnv.canvasToTempFilePath({
-        canvas: poster, x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph, fileType: 'jpg', quality: 0.92,
+      exportCanvasToTempFilePath(poster, {
+        x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph, fileType: 'jpg', quality: 0.92,
         success: (res) => {
           saveTempImageToPhotosAlbum(res && res.tempFilePath, '双人纪念图已保存至相册');
         },
