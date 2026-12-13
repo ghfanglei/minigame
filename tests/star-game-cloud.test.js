@@ -278,3 +278,48 @@ test('Client wx-room-socket & wx-transport: rooms.watch realtime sync, onShow re
   guestSock.leaveRoom();
   assert.equal(hub.getActiveWatcherCount(), 0, 'Leaving room must close all watchers to prevent leaks');
 });
+
+test('starGame cloud function: msgSecCheck rejects unsafe nickname and blocks room bypass', async () => {
+  const { createStarGameHandler } = require('../wx-minigame/cloudfunctions/starGame/index.js');
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const secCalls = [];
+  const handler = createStarGameHandler({
+    cloud: {
+      getWXContext: () => ({ OPENID: 'openid_sec_test' }),
+      database: () => hub.db,
+      openapi: {
+        security: {
+          async msgSecCheck(args) {
+            secCalls.push(args);
+            if (String(args.content).includes('违规词')) {
+              return { errCode: 0, result: { suggest: 'risky', label: 20001 } };
+            }
+            return { errCode: 0, result: { suggest: 'pass', label: 100 } };
+          }
+        }
+      }
+    },
+    engine: Engine,
+    nowFn: () => 1_700_000_000_000
+  });
+
+  const blocked = await handler({ action: 'loginOrUpdateProfile', nickname: '测试违规词' });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error, 'unsafe_content');
+  assert.equal(secCalls.length, 1);
+  assert.equal(secCalls[0].version, 2);
+  assert.equal(secCalls[0].scene, 1);
+
+  const localBlocked = await handler({ action: 'loginOrUpdateProfile', nickname: '专业赌博平台' });
+  assert.equal(localBlocked.ok, false);
+  assert.equal(localBlocked.error, 'unsafe_content');
+
+  const passed = await handler({ action: 'loginOrUpdateProfile', nickname: '观星旅人' });
+  assert.equal(passed.ok, true);
+  assert.equal(passed.user.nickname, '观星旅人');
+
+  // Unsafe nickname passed to createRoom must fall back to verified nickname instead of bypassing
+  const created = await handler({ action: 'createRoom', nickname: '测试违规词', maxPlayers: 2, presetKey: 'pulsar' });
+  assert.equal(created.ok, true);
+  assert.equal(created.room.seats[0].name, '观星旅人');
+});

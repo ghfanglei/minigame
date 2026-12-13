@@ -37,7 +37,8 @@ const ASSET_MANIFEST = {
   colWinterHearth: 'assets/ui/screens/col-winter-hearth.jpg',
   colLighthouse: 'assets/ui/screens/col-lighthouse.jpg',
   colCloudCat: 'assets/ui/screens/col-cloud-cat.jpg',
-  postcardSketch: 'assets/ui/screens/postcard-sketch.jpg'
+  postcardSketch: 'assets/ui/screens/postcard-sketch.jpg',
+  minigameQrCode: 'assets/ui/minigame-qrcode.jpg'
 };
 
 const CORE_PRELOAD_KEYS = [
@@ -45,7 +46,7 @@ const CORE_PRELOAD_KEYS = [
   'iconModeSolo', 'iconModeVersus', 'iconModeCouple', 'iconDice',
   'iconRank', 'iconJournal', 'iconSoundOn', 'iconSoundOff',
   'iconBack', 'iconPause', 'iconShare', 'iconSave',
-  'watercolorWash'
+  'watercolorWash', 'minigameQrCode'
 ];
 
 const WALLPAPER_BY_MODE = {

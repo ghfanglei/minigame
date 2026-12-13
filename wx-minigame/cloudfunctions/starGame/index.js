@@ -208,12 +208,17 @@ function createStarGameHandler(deps = {}) {
   }
 
   async function getUserNickname(db, openid, preferred) {
-    if (isCustomNickname(preferred)) {
-      return sanitizeNickname(preferred);
-    }
     const userDoc = await safeGetDoc(db.collection('users'), openid);
-    if (userDoc && isCustomNickname(userDoc.nickname)) {
-      return sanitizeNickname(userDoc.nickname);
+    const storedNick = userDoc && isCustomNickname(userDoc.nickname) ? sanitizeNickname(userDoc.nickname) : '';
+    if (isCustomNickname(preferred)) {
+      const cleanPref = sanitizeNickname(preferred);
+      if (cleanPref === storedNick) return cleanPref;
+      const sec = await verifyTextSecurity(openid, cleanPref, 1);
+      if (sec.ok) return cleanPref;
+      return storedNick || '星旅人';
+    }
+    if (storedNick) {
+      return storedNick;
     }
     return sanitizeNickname(preferred, '星旅人');
   }
@@ -334,14 +339,68 @@ function createStarGameHandler(deps = {}) {
             }
           });
         }
+        const roomAutoScore = Math.max(score * 10 + (won ? 50 : 10), 10);
+        await handleSubmitScore(db, seatObj.openid, {
+          score: roomAutoScore,
+          type: 'daily',
+          nickname: seatObj.name,
+          stageNum: 1
+        }, now);
+        await handleSubmitScore(db, seatObj.openid, {
+          score: roomAutoScore,
+          type: 'weekly',
+          nickname: seatObj.name,
+          stageNum: 1
+        }, now);
       } catch (_) {}
     }
+  }
+
+  const LOCAL_BLOCKED_RE = /(色情|黄片|约炮|裸聊|嫖娼|赌博|博彩|六合彩|时时彩|赌场|网赌|办证|发票|代孕|迷药|冰毒|海洛因|大麻|枪支|炸药|邪教|法轮功|翻墙|梯子|vpn|代考|作弊器|外挂|习近平|共产党|台独|港独|藏独|疆独|反共|六四|天安门)/i;
+
+  async function verifyTextSecurity(openid, text, scene = 1) {
+    const content = String(text || '').trim();
+    if (!content) return { ok: true };
+    if (LOCAL_BLOCKED_RE.test(content)) {
+      return { ok: false, error: 'unsafe_content', message: '昵称包含违规敏感词，请修改后重试' };
+    }
+    const secApi = cloud && cloud.openapi && cloud.openapi.security;
+    if (secApi && typeof secApi.msgSecCheck === 'function') {
+      try {
+        const res = await secApi.msgSecCheck({
+          openid: String(openid || ''),
+          scene: Number(scene) || 1,
+          version: 2,
+          content
+        });
+        const suggest = res && res.result && res.result.suggest;
+        if (suggest && suggest !== 'pass') {
+          return { ok: false, error: 'unsafe_content', message: '昵称包含不当内容，请修改后重试' };
+        }
+        if (res && Number(res.errCode) === 87014) {
+          return { ok: false, error: 'unsafe_content', message: '昵称包含不当内容，请修改后重试' };
+        }
+      } catch (err) {
+        const code = Number(err && (err.errCode || err.code));
+        if (code === 87014) {
+          return { ok: false, error: 'unsafe_content', message: '昵称包含不当内容，请修改后重试' };
+        }
+        // Fail closed on security check failure to strictly comply with WeChat content safety review
+        console.error('[starGame] msgSecCheck error:', err);
+        return { ok: false, error: 'sec_check_failed', message: '内容安全校验未通过，请稍后重试' };
+      }
+    }
+    return { ok: true };
   }
 
   async function handleLoginOrUpdateProfile(db, openid, event, now) {
     const usersCol = db.collection('users');
     const existing = await safeGetDoc(usersCol, openid);
     const incomingNick = typeof event.nickname === 'string' ? event.nickname.trim().slice(0, 12) : '';
+    if (incomingNick && isCustomNickname(incomingNick)) {
+      const sec = await verifyTextSecurity(openid, incomingNick, 1);
+      if (!sec.ok) return sec;
+    }
 
     if (!existing) {
       const nickname = isCustomNickname(incomingNick) ? incomingNick : '星旅人';
@@ -388,6 +447,19 @@ function createStarGameHandler(deps = {}) {
       );
     }
     await usersCol.doc(openid).update({ data: patch });
+    if (patch.nickname) {
+      try {
+        const scoresCol = db.collection('scores');
+        for (const t of ['daily', 'weekly']) {
+          const pKey = getPeriodKey(t, now, '');
+          const sId = `${t}_${pKey}_${openid}`;
+          const sDoc = await safeGetDoc(scoresCol, sId);
+          if (sDoc) {
+            await scoresCol.doc(sId).update({ data: { nickname: patch.nickname, updatedAt: now } });
+          }
+        }
+      } catch (_) {}
+    }
 
     const finalCollection = patch.collection || existing.collection || {
       stardust: 0,
@@ -641,6 +713,8 @@ function createStarGameHandler(deps = {}) {
     if (!roomId) return { ok: false, error: 'room_not_found' };
     const cleanName = sanitizeNickname(event.nickname != null ? event.nickname : event.name, '');
     if (!cleanName) return { ok: false, error: 'invalid_name' };
+    const sec = await verifyTextSecurity(openid, cleanName, 1);
+    if (!sec.ok) return sec;
 
     const res = await mutateRoomAtomic(db, roomId, null, (room) => {
       const seatObj = room.seats.find((s) => s.type === 'human' && s.openid === openid);
@@ -1012,7 +1086,7 @@ function createStarGameHandler(deps = {}) {
       rank: idx + 1,
       openid: row.openid,
       userId: row.openid,
-      nickname: sanitizeNickname(row.nickname, '星旅人'),
+      nickname: LOCAL_BLOCKED_RE.test(String(row.nickname || '')) ? '星旅人' : sanitizeNickname(row.nickname, '星旅人'),
       score: Number(row.score) || 0,
       stageNum: Number(row.stageNum) || 1,
       isMe: row.openid === openid
@@ -1046,6 +1120,26 @@ function createStarGameHandler(deps = {}) {
       me,
       nextRival
     };
+  }
+
+  async function handleGetDailyCosmos(db, event, now) {
+    const dateKey = String((event && event.dateKey) || '').trim();
+    try {
+      const col = db.collection('daily_cosmos');
+      if (dateKey) {
+        const exact = await col.where({ dateKey }).limit(1).get();
+        if (exact && Array.isArray(exact.data) && exact.data.length > 0) {
+          return { ok: true, entry: Object.assign({}, exact.data[0], { fromCloud: true }) };
+        }
+      }
+      const pinned = await col.where({ pinned: true }).orderBy('updatedAt', 'desc').limit(1).get();
+      if (pinned && Array.isArray(pinned.data) && pinned.data.length > 0) {
+        return { ok: true, entry: Object.assign({}, pinned.data[0], { fromCloud: true }) };
+      }
+      return { ok: true, entry: null };
+    } catch (_) {
+      return { ok: true, entry: null };
+    }
   }
 
   return async function main(event = {}) {
@@ -1092,6 +1186,8 @@ function createStarGameHandler(deps = {}) {
           return await handleSubmitScore(db, openid, event, now);
         case 'getLeaderboard':
           return await handleGetLeaderboard(db, openid, event, now);
+        case 'getDailyCosmos':
+          return await handleGetDailyCosmos(db, event, now);
         default:
           return { ok: false, error: 'unknown_action' };
       }

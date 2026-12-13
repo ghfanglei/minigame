@@ -306,14 +306,34 @@ test('Home screen uses bg_home.jpg (<= 85KB), removes big title, renders subtitl
   app.renderFrame(Date.now());
 
   assert.equal(ctx.texts.includes('第三颗星'), false, 'Home must not render big title 第三颗星');
-  assert.ok(ctx.texts.includes('连星成面 · 静绘星图'), 'Home must render minimalist subtitle 连星成面 · 静绘星图');
+  const DailyCosmos = require('../src/data/daily-cosmos.js');
+  const todayCosmos = DailyCosmos.getLocalDailyCosmos();
+  assert.ok(
+    ctx.texts.some((t) => String(t).includes(todayCosmos.source)),
+    'Home must render Daily Cosmos authoritative source attribution'
+  );
+  assert.ok(
+    ctx.texts.some((t) => todayCosmos.headline.startsWith(String(t).replace(/…$/, ''))),
+    'Home must render Daily Cosmos headline'
+  );
+  const cosmosHit = app.getHitRegions().find((r) => r.id === 'home_cosmos');
+  assert.ok(cosmosHit, 'Home must expose tappable home_cosmos region to inspect cosmos dispatch');
   assert.ok(ctx.texts.includes('单人模式'), 'Home must render 单人模式 button');
   assert.ok(ctx.texts.includes('双人模式'), 'Home must render 双人模式 button');
-
   const btnStart = app.getHitRegions().find((r) => r.id === 'home_start');
   const btnRoom = app.getHitRegions().find((r) => r.id === 'home_room');
   assert.ok(btnStart && btnRoom, 'Both home buttons must have hit regions');
   assert.ok(btnRoom.y + btnRoom.h <= 851 * 0.78, 'Bottom button must leave breathing space above bottom 20% lighthouse hill');
+
+  // Tap Daily Cosmos dispatch -> opens 「今夜星讯」 observatory modal with full source citation
+  cosmosHit.onTap();
+  ctx.texts.length = 0;
+  app.renderFrame(Date.now());
+  assert.ok(app.getHitRegions().some((r) => r.id === 'cosmos_save_poster'), 'Cosmos modal exposes poster export button');
+  assert.ok(
+    ctx.texts.some((t) => String(t).includes(`来源 · ${todayCosmos.source}`)),
+    'Cosmos modal must display full source citation'
+  );
 });
 
 test('Collection & Journal: dual tabs, stardust lighting -> 24-star celebration -> set theme -> album export', async (t) => {
@@ -375,11 +395,12 @@ test('Collection & Journal: dual tabs, stardust lighting -> 24-star celebration 
   tapRegionById(app, 'col_primary_action');
   await new Promise((r) => setTimeout(r, 60));
   assert.equal(app.getDebugState().collection.selectedTheme, 'spring_kite');
-  assert.equal(app.getDebugState().toast && app.getDebugState().toast.text, '已切换为《春日纸鸢》星空主题');
+  assert.equal(app.getDebugState().toast && app.getDebugState().toast.text, '已切换为《猎户座》星空主题');
 
   ctx.texts.length = 0;
   app.renderFrame(Date.now());
   assert.ok(ctx.texts.includes('正在使用中 ✓'), 'Active theme CTA should display 正在使用中 ✓');
+  assert.ok(ctx.texts.includes('恢复默认夜空'), 'Active theme should expose 恢复默认夜空 reset link');
 
   // 3. Tap 保存这张星图 in 星空画集 -> exports 750x1334 poster to album
   tapRegionById(app, 'col_save_album');
@@ -388,13 +409,18 @@ test('Collection & Journal: dual tabs, stardust lighting -> 24-star celebration 
   assert.equal(exported[0].destHeight, 1334);
   assert.equal(savedAlbum.length, 1, 'Should call saveImageToPhotosAlbum');
 
+  // 3b. Tap 恢复默认夜空 -> resets selectedTheme back to default
+  tapRegionById(app, 'col_reset_theme');
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(app.getDebugState().collection.selectedTheme, 'default', 'Reset link should restore default theme');
+
   // 4. Switch to 我的手账 tab -> empty state initially, then populated after saving a journal entry
   ctx.texts.length = 0;
   tapRegionById(app, 'col_tab_journal');
   app.renderFrame(Date.now());
   assert.ok(ctx.texts.includes('还没有夹进手账的星图'), 'Empty journal tab should show friendly empty state');
 
-  // Seed a saved journal postcard and verify rendering + album export
+  // Seed a saved journal postcard and verify rendering + album export + delete
   app.getDebugState().journalEntries = [{
     id: 'j_test_1',
     title: '暮色三角座',
@@ -411,7 +437,18 @@ test('Collection & Journal: dual tabs, stardust lighting -> 24-star celebration 
   ctx.texts.length = 0;
   app.renderFrame(Date.now());
   assert.ok(ctx.texts.includes('暮色三角座'), 'Journal tab should display saved postcard title');
+  assert.ok(ctx.texts.includes('删除这一页'), 'Journal tab should render 删除这一页 link');
   tapRegionById(app, 'col_journal_save');
   assert.equal(exported.length, 2, 'Journal tab should export 9:16 postcard to album');
   assert.equal(savedAlbum.length, 2);
+
+  // Delete the journal entry via confirmation modal -> list becomes empty
+  let modalPrompted = false;
+  wxEnv.showModal = (o = {}) => {
+    modalPrompted = true;
+    if (typeof o.success === 'function') o.success({ confirm: true });
+  };
+  tapRegionById(app, 'col_journal_delete');
+  assert.equal(modalPrompted, true, 'Deleting journal entry should prompt confirmation modal');
+  assert.equal(app.getDebugState().journalEntries.length, 0, 'Deleting journal entry should remove it from list');
 });

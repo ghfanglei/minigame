@@ -360,8 +360,7 @@
     if (hour >= 5 && hour < 11) period = '清晨';
     else if (hour >= 11 && hour < 17) period = '午后';
     else if (hour >= 17 && hour < 21) period = '傍晚';
-    const paper = isNight ? '夜纸' : '暖纸';
-    return `${yyyy} · ${mm} · ${dd}  ${period}绘于${paper}`;
+    return isNight ? `${yyyy} · ${mm} · ${dd}  ${period}静绘于星夜` : `${yyyy} · ${mm} · ${dd}  ${period}共绘于星夜`;
   }
 
   function mulberry32(seed) {

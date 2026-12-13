@@ -48,9 +48,9 @@ function createWxShare(opts = {}) {
     const seedTag = String(info.seed % 10000).padStart(4, '0');
     return {
       title: info.roomCode
-        ? `我在《第三颗星》开了好友房 #${info.roomCode}，快来一起联机观星！`
+        ? `我在《第三颗星绘》发起了一场双人星局（局号 #${info.roomCode}），快来一起连星观星！`
         : (info.score > 0
-          ? `我在《第三颗星》星图 #${seedTag} 拿到 ${info.score} 分，同一张星图来试试？`
+          ? `我在《第三颗星绘》星图 #${seedTag} 拿到 ${info.score} 分，同一张星图来试试？`
           : '连点成线 · 围出三角 · 慢慢来点亮第三颗星～'),
       query,
       info

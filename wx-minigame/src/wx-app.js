@@ -45,6 +45,7 @@ function createWeChatApp(options = {}) {
   const StreakConfig = mods.StreakConfig || require('../shared/streak-config.js');
   const Engine = mods.Engine || require('../shared/engine.js');
   const CollectionCatalog = mods.CollectionCatalog || require('../shared/collection-catalog.js');
+  const DailyCosmos = mods.DailyCosmos || require('../shared/daily-cosmos.js');
   const Adapter = mods.Adapter || require('../shared/adapter.js');
   const AdManagerModule = mods.AdManagerModule || require('../shared/ad-manager.js');
   const Renderer = mods.Renderer || require('../shared/watercolor-renderer.js');
@@ -251,9 +252,9 @@ function createWeChatApp(options = {}) {
         st.roomJoinAnims = {};
         st.roomExpired = {
           code: st.roomCode || '',
-          message: '该星图房间已过期或已关闭'
+          message: '该双人星局已过期或已关闭'
         };
-        showToast('该星图房间已过期或已关闭', 3000);
+        showToast('该双人星局已过期或已关闭', 3000);
         return;
       }
       if (msg) showToast(formatRoomError(msg));
@@ -328,7 +329,7 @@ function createWeChatApp(options = {}) {
           Adapter.vibrate('medium', wxEnv);
         }
         if (!msg.toast) {
-          showToast(`「${newlyJoinedNames[0]}」加入了房间，可以开始对战了`, 3000);
+          showToast(`「${newlyJoinedNames[0]}」加入了星局，可以开始对战了`, 3000);
         }
       }
       if (msg.toast) showToast(msg.toast);
@@ -439,7 +440,7 @@ function createWeChatApp(options = {}) {
               isDraw,
               myScore,
               oppScore,
-              badgeText: `好友房 #${room.code}`,
+              badgeText: `星局 #${room.code}`,
               headline: isDraw ? '势均力敌 · 平分星河' : (won ? '胜局冠冕 · 技高一筹' : '惜败一筹 · 再战星河'),
               sub: `比分 ${myScore} : ${oppScore}`,
               stampScore: myScore,
@@ -475,6 +476,7 @@ function createWeChatApp(options = {}) {
     activeRun: null,
     honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
     collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+    dailyCosmos: DailyCosmos.getLocalDailyCosmos(),
     dailyInfo: null,
     dailyAdToken: null,
     tutorialStep: 1,
@@ -522,6 +524,7 @@ function createWeChatApp(options = {}) {
     popups: [],
     bubbles: [],
     shakeStar: null,
+    blockFlash: null,
     selectedStar: null,
     loveMotes: [],
     shockwaves: [],
@@ -609,6 +612,72 @@ function createWeChatApp(options = {}) {
     return CollectionCatalog.getThemeById(sel);
   }
 
+  function deleteJournalEntry(entryId) {
+    const list = Array.isArray(st.journalEntries) ? st.journalEntries.slice() : [];
+    const idx = list.findIndex((item) => item && item.id === entryId);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    st.journalEntries = list;
+    persistJournalEntries(st.journalEntries);
+    if (st.journalIdx >= st.journalEntries.length) {
+      st.journalIdx = Math.max(0, st.journalEntries.length - 1);
+    }
+    audio.cancel();
+    showToast('已从观星手账移出');
+    return true;
+  }
+
+  function saveTempImageToPhotosAlbum(tempFilePath, successMsg = '星图已保存至相册') {
+    if (!tempFilePath) {
+      showToast('星图导出失败');
+      return;
+    }
+    if (!wxEnv || typeof wxEnv.saveImageToPhotosAlbum !== 'function') {
+      showToast('星图已生成');
+      return;
+    }
+    wxEnv.saveImageToPhotosAlbum({
+      filePath: tempFilePath,
+      success: () => {
+        audio.stamp();
+        showToast(successMsg);
+      },
+      fail: (err) => {
+        const msg = String((err && err.errMsg) || '').toLowerCase();
+        if (msg.includes('cancel')) {
+          showToast('已取消保存');
+          return;
+        }
+        const isAuthDeny = msg.includes('auth') || msg.includes('deny') || msg.includes('authorize') || msg.includes('permission');
+        if (isAuthDeny && typeof wxEnv.showModal === 'function' && typeof wxEnv.openSetting === 'function') {
+          wxEnv.showModal({
+            title: '需要相册权限',
+            content: '开启相册写入权限后即可保存高清星图，是否前往设置开启？',
+            confirmText: '去设置',
+            cancelText: '暂不',
+            success: (mRes) => {
+              if (mRes && mRes.confirm) {
+                wxEnv.openSetting({
+                  success: (sRes) => {
+                    if (sRes && sRes.authSetting && sRes.authSetting['scope.writePhotosAlbum']) {
+                      wxEnv.saveImageToPhotosAlbum({
+                        filePath: tempFilePath,
+                        success: () => { audio.stamp(); showToast(successMsg); },
+                        fail: () => { showToast('保存失败，请重试'); }
+                      });
+                    }
+                  }
+                });
+              }
+            }
+          });
+        } else {
+          showToast('请在设置中开启相册权限后重试');
+        }
+      }
+    });
+  }
+
   async function applySelectedTheme(theme) {
     if (!theme || !theme.id) return false;
     if (!st.collection) st.collection = { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
@@ -626,6 +695,25 @@ function createWeChatApp(options = {}) {
     audio.stamp();
     if (Adapter) Adapter.vibrate('light', wxEnv);
     showToast(`已切换为《${theme.title}》星空主题`);
+    return true;
+  }
+
+  async function resetSelectedTheme() {
+    if (!st.collection) st.collection = { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
+    st.collection.selectedTheme = 'default';
+    try {
+      const res = await transport.collectionAction({
+        userId: st.userId,
+        action: 'select_theme',
+        themeId: 'default'
+      });
+      if (res && res.ok && res.data && res.data.collection) {
+        st.collection = res.data.collection;
+      }
+    } catch (_) {}
+    audio.select();
+    if (Adapter) Adapter.vibrate('light', wxEnv);
+    showToast('已恢复默认深海夜空主题');
     return true;
   }
 
@@ -672,6 +760,256 @@ function createWeChatApp(options = {}) {
     return true;
   }
 
+  const NO_LINE_START_PUNCT = new Set('，。！？；：、）】》」』”’.,!?;:·'.split(''));
+
+  function wrapTextLines(c, text, maxW, maxLines = 4) {
+    const raw = String(text || '').trim();
+    if (!raw) return [];
+    const lines = [];
+    let cur = '';
+    for (const ch of raw) {
+      if (ch === '\n') {
+        lines.push(cur);
+        cur = '';
+        if (lines.length >= maxLines) break;
+        continue;
+      }
+      const next = cur + ch;
+      if (cur && c.measureText(next).width > maxW) {
+        if (lines.length === maxLines - 1) {
+          let trimmed = cur;
+          while (trimmed.length > 1 && c.measureText(trimmed + '…').width > maxW) {
+            trimmed = trimmed.slice(0, -1);
+          }
+          lines.push(trimmed + '…');
+          return lines;
+        }
+        // Chinese Kinsoku (避头点): never push closing punctuation to the start of a new line
+        if (NO_LINE_START_PUNCT.has(ch)) {
+          if (c.measureText(cur + ch).width <= maxW + 18) {
+            lines.push(cur + ch);
+            cur = '';
+          } else if (cur.length > 1) {
+            const carry = cur.slice(-1);
+            lines.push(cur.slice(0, -1));
+            cur = carry + ch;
+          } else {
+            lines.push(cur);
+            cur = ch;
+          }
+          continue;
+        }
+        lines.push(cur);
+        cur = ch;
+      } else {
+        cur = next;
+      }
+    }
+    if (cur && lines.length < maxLines) lines.push(cur);
+    return lines;
+  }
+
+  function saveCosmosPosterToAlbum(entry) {
+    if (!wxEnv || typeof wxEnv.createCanvas !== 'function' || typeof wxEnv.canvasToTempFilePath !== 'function') {
+      showToast('请在微信中保存今日星讯海报');
+      return;
+    }
+    try {
+      const item = entry || st.dailyCosmos || DailyCosmos.getLocalDailyCosmos();
+      const pw = 750;
+      const ph = 1334;
+      const poster = wxEnv.createCanvas();
+      poster.width = pw;
+      poster.height = ph;
+      const pctx = poster.getContext('2d');
+      if (!pctx) { showToast('海报生成失败，请重试'); return; }
+
+      assets.drawCoverWallpaper(pctx, 'home', pw, ph, 1);
+
+      // Refined midnight observatory vignette keeping lighthouse glow softly visible
+      const veil = pctx.createLinearGradient(0, 0, 0, ph);
+      veil.addColorStop(0, 'rgba(5, 11, 22, 0.56)');
+      veil.addColorStop(0.48, 'rgba(7, 15, 29, 0.62)');
+      veil.addColorStop(0.76, 'rgba(6, 13, 25, 0.34)');
+      veil.addColorStop(1, 'rgba(5, 10, 20, 0.78)');
+      pctx.fillStyle = veil;
+      pctx.fillRect(0, 0, pw, ph);
+
+      // Museum double architectural hairline + 4 celestial corner filigree brackets
+      const m = 38;
+      pctx.save();
+      wxUi.roundRectPath(pctx, m, m, pw - m * 2, ph - m * 2, 26);
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.36)';
+      pctx.lineWidth = 1.6;
+      pctx.stroke();
+
+      wxUi.roundRectPath(pctx, m + 12, m + 12, pw - (m + 12) * 2, ph - (m + 12) * 2, 18);
+      pctx.strokeStyle = 'rgba(232, 213, 168, 0.14)';
+      pctx.lineWidth = 1;
+      pctx.stroke();
+
+      const cm = m + 22;
+      const carm = 20;
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.62)';
+      pctx.lineWidth = 1.8;
+      pctx.lineCap = 'round';
+      for (const [bx, by, dx, dy] of [
+        [cm, cm, 1, 1],
+        [pw - cm, cm, -1, 1],
+        [cm, ph - cm, 1, -1],
+        [pw - cm, ph - cm, -1, -1]
+      ]) {
+        pctx.beginPath();
+        pctx.moveTo(bx + dx * carm, by);
+        pctx.lineTo(bx, by);
+        pctx.lineTo(bx, by + dy * carm);
+        pctx.stroke();
+      }
+
+      // Top Observatory Masthead
+      pctx.textAlign = 'center';
+      pctx.textBaseline = 'middle';
+      pctx.fillStyle = 'rgba(232, 198, 128, 0.56)';
+      pctx.font = wxFont.font(16, 400);
+      pctx.fillText('✦   THE THIRD STAR  ·  OBSERVATORY ALMANAC   ✦', pw / 2, 118);
+
+      // Editorial Date Badge + Category
+      const dateStr = String(item.dateLabel || 'TONIGHT');
+      const catStr = String(item.category || '今夜星讯');
+      pctx.fillStyle = '#E8C680';
+      pctx.font = wxFont.font(26, 400, 'serif');
+      pctx.fillText(`${dateStr}   |   ${catStr}`, pw / 2, 176);
+
+      // Subtle hairline rule under masthead
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.22)';
+      pctx.lineWidth = 1;
+      pctx.beginPath();
+      pctx.moveTo(pw / 2 - 170, 214);
+      pctx.lineTo(pw / 2 + 170, 214);
+      pctx.stroke();
+
+      // Centerpiece Serif Headline (with Chinese Kinsoku wrapping)
+      pctx.fillStyle = '#F8EFE0';
+      pctx.font = wxFont.font(40, 400, 'serif');
+      const headLines = wrapTextLines(pctx, item.headline, pw - 176, 3);
+      let hy = headLines.length <= 2 ? 338 : 312;
+      for (const ln of headLines) {
+        pctx.fillText(ln, pw / 2, hy);
+        hy += 66;
+      }
+
+      // Celestial 4-point star ornament divider
+      const divY = hy + 28;
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.42)';
+      pctx.lineWidth = 1.2;
+      pctx.beginPath();
+      pctx.moveTo(pw / 2 - 132, divY);
+      pctx.lineTo(pw / 2 - 22, divY);
+      pctx.moveTo(pw / 2 + 22, divY);
+      pctx.lineTo(pw / 2 + 132, divY);
+      pctx.stroke();
+      pctx.fillStyle = '#E8B86D';
+      pctx.beginPath();
+      pctx.moveTo(pw / 2, divY - 8);
+      pctx.lineTo(pw / 2 + 3, divY - 3);
+      pctx.lineTo(pw / 2 + 8, divY);
+      pctx.lineTo(pw / 2 + 3, divY + 3);
+      pctx.lineTo(pw / 2, divY + 8);
+      pctx.lineTo(pw / 2 - 3, divY + 3);
+      pctx.lineTo(pw / 2 - 8, divY);
+      pctx.lineTo(pw / 2 - 3, divY - 3);
+      pctx.closePath();
+      pctx.fill();
+
+      // Astronomical Dispatch Detail
+      if (item.detail) {
+        pctx.fillStyle = 'rgba(226, 234, 245, 0.84)';
+        pctx.font = wxFont.font(25, 300);
+        const detLines = wrapTextLines(pctx, item.detail, pw - 188, 5);
+        let dy = divY + 66;
+        for (const ln of detLines) {
+          pctx.fillText(ln, pw / 2, dy);
+          dy += 46;
+        }
+      }
+
+      // Authoritative Source Attribution
+      pctx.fillStyle = 'rgba(232, 198, 128, 0.88)';
+      pctx.font = wxFont.font(21, 400);
+      pctx.fillText(`观测来源  ·  ${item.source}`, pw / 2, 892);
+
+      // Luxury Frosted Acquisition Dock with Official Circular Sun-Code Medallion
+      const dockX = 76;
+      const dockY = 1018;
+      const dockW = pw - 152;
+      const dockH = 212;
+
+      pctx.save();
+      wxUi.roundRectPath(pctx, dockX, dockY, dockW, dockH, 24);
+      const dockGrad = pctx.createLinearGradient(dockX, dockY, dockX, dockY + dockH);
+      dockGrad.addColorStop(0, 'rgba(10, 20, 38, 0.84)');
+      dockGrad.addColorStop(1, 'rgba(6, 13, 25, 0.92)');
+      pctx.fillStyle = dockGrad;
+      pctx.fill();
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.34)';
+      pctx.lineWidth = 1.4;
+      pctx.stroke();
+
+      // Left Brand Editorial Lockup
+      const textX = dockX + 42;
+      pctx.textAlign = 'left';
+      pctx.textBaseline = 'middle';
+      pctx.fillStyle = '#F6ECD7';
+      pctx.font = wxFont.font(34, 400, 'serif');
+      pctx.fillText('第三颗星绘', textX, dockY + 66);
+
+      pctx.fillStyle = 'rgba(224, 232, 244, 0.78)';
+      pctx.font = wxFont.font(21, 300);
+      pctx.fillText('拾光连星 · 静绘今夜星图', textX, dockY + 114);
+
+      pctx.fillStyle = 'rgba(232, 198, 128, 0.86)';
+      pctx.font = wxFont.font(18, 400);
+      pctx.fillText('长按识别太阳码  共赴今晚星空', textX, dockY + 158);
+
+      // Right Official WeChat Sun-Code Circular Medallion
+      const qrImg = assets.get('minigameQrCode');
+      const qrCx = dockX + dockW - 104;
+      const qrCy = dockY + dockH / 2;
+      const qrOuterR = 72;
+      pctx.beginPath();
+      pctx.arc(qrCx, qrCy, qrOuterR, 0, Math.PI * 2);
+      pctx.fillStyle = '#FFFFFF';
+      pctx.fill();
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.72)';
+      pctx.lineWidth = 2.2;
+      pctx.stroke();
+
+      if (qrImg) {
+        const qrDrawSize = 128;
+        pctx.save();
+        pctx.beginPath();
+        pctx.arc(qrCx, qrCy, qrOuterR - 3, 0, Math.PI * 2);
+        pctx.clip();
+        pctx.drawImage(qrImg, qrCx - qrDrawSize / 2, qrCy - qrDrawSize / 2, qrDrawSize, qrDrawSize);
+        pctx.restore();
+      }
+      pctx.restore();
+      pctx.restore();
+
+      wxEnv.canvasToTempFilePath({
+        canvas: poster,
+        x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph,
+        fileType: 'png',
+        success(res) {
+          saveTempImageToPhotosAlbum(res && res.tempFilePath, '今日星讯海报已保存到相册');
+        },
+        fail() { showToast('海报导出失败，请重试'); }
+      });
+    } catch (_) {
+      showToast('海报生成失败，请重试');
+    }
+  }
+
   function saveCollectionPosterToAlbum(opts = {}) {
     if (!wxEnv || typeof wxEnv.createCanvas !== 'function' || typeof wxEnv.canvasToTempFilePath !== 'function') {
       showToast('请在微信中保存高清星图');
@@ -689,15 +1027,20 @@ function createWeChatApp(options = {}) {
       assets.drawCoverWallpaper(pctx, 'solo', pw, ph, 1);
       const cardX = 56, cardY = 128, cardW = pw - 112, cardH = ph - 256;
       pctx.save();
-      pctx.fillStyle = 'rgba(92, 82, 70, 0.10)';
-      pctx.fillRect(cardX + 4, cardY + 12, cardW, cardH);
-      pctx.fillStyle = '#FAF9F6';
-      pctx.fillRect(cardX, cardY, cardW, cardH);
+      wxUi.roundRectPath(pctx, cardX, cardY + 10, cardW, cardH, 28);
+      pctx.fillStyle = 'rgba(4, 10, 20, 0.42)';
+      pctx.fill();
+      wxUi.roundRectPath(pctx, cardX, cardY, cardW, cardH, 28);
+      pctx.fillStyle = 'rgba(11, 22, 38, 0.88)';
+      pctx.fill();
+      pctx.strokeStyle = 'rgba(232, 184, 109, 0.34)';
+      pctx.lineWidth = 1.6;
+      pctx.stroke();
       pctx.restore();
 
       const artBox = { x: cardX + 40, y: cardY + 48, w: cardW - 80, h: 740 };
       let titleText = '观星手账';
-      let subText = '连星成面 · 静绘星图';
+      let subText = '拾光连星，静绘夜空';
 
       if (opts.kind === 'journal' && opts.entry) {
         const entry = opts.entry;
@@ -705,8 +1048,9 @@ function createWeChatApp(options = {}) {
         subText = entry.plaque || '第三颗星 · 观星手账';
         const art = entry.artSnapshot || { stars: [], edges: [], triangles: [] };
         pctx.save();
-        pctx.fillStyle = '#F7F3EA';
-        pctx.fillRect(artBox.x, artBox.y, artBox.w, artBox.h);
+        wxUi.roundRectPath(pctx, artBox.x, artBox.y, artBox.w, artBox.h, 16);
+        pctx.fillStyle = '#0D192B';
+        pctx.fill();
         pctx.restore();
         if (art.stars && art.stars.length > 0) {
           const vpP = Engine.computeViewportTransform(artBox.w, artBox.h);
@@ -718,16 +1062,16 @@ function createWeChatApp(options = {}) {
             const A = art.stars[t.a], B = art.stars[t.b], C = art.stars[t.c];
             if (!A || !B || !C) continue;
             const col = Renderer.getSeatColorForMode(t.owner || 1, entry.mode === 'couple' ? 'couple' : 'solo').rgb;
-            Renderer.drawWatercolorTriangle(pctx, A, B, C, col, 1, false, (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53, washImg);
+            Renderer.drawWatercolorTriangle(pctx, A, B, C, col, 1, true, (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53, washImg);
           }
           for (const e of art.edges || []) {
             const A = art.stars[e.a], B = art.stars[e.b];
             if (!A || !B) continue;
             const col = Renderer.getSeatColorForMode(e.owner || 1, entry.mode === 'couple' ? 'couple' : 'solo').rgb;
-            Renderer.drawPencilLine(pctx, A, B, `rgba(${col}, 0.88)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.8);
+            Renderer.drawPencilLine(pctx, A, B, `rgba(${col}, 0.90)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.8);
           }
           for (const s of art.stars) {
-            pctx.fillStyle = '#4A433C';
+            pctx.fillStyle = '#FFF5DF';
             pctx.beginPath(); pctx.arc(s.x, s.y, 4.6, 0, Math.PI * 2); pctx.fill();
           }
           pctx.restore();
@@ -735,16 +1079,16 @@ function createWeChatApp(options = {}) {
       } else if (opts.theme) {
         const theme = opts.theme;
         const litSet = opts.litSet || new Set();
-        titleText = `《${theme.title}》`;
+        titleText = theme.latinName ? `${theme.title} · ${theme.latinName}` : `《${theme.title}》`;
         subText = `已点亮 ${litSet.size} / 24 颗星 · ${theme.subtitle || ''}`;
-        drawThemeBackdrop(pctx, artBox, theme, false, { radius: 12, imgAlpha: 0.90, washAlpha: 0.34, border: false });
+        drawThemeBackdrop(pctx, artBox, theme, true, { radius: 16, imgAlpha: 0.92, washAlpha: 0.22, border: false });
         for (const [ia, ib] of theme.lines || []) {
           const A = theme.stars[ia], B = theme.stars[ib];
           if (!A || !B) continue;
           const bothLit = litSet.has(ia) && litSet.has(ib);
           pctx.save();
-          pctx.strokeStyle = bothLit ? (theme.accentHex || '#C9985A') : 'rgba(120,114,106,0.22)';
-          pctx.lineWidth = bothLit ? 3 : 1.8;
+          pctx.strokeStyle = bothLit ? (theme.accentHex || '#E8B86D') : 'rgba(200, 214, 232, 0.22)';
+          pctx.lineWidth = bothLit ? 3 : 1.6;
           if (!bothLit) pctx.setLineDash([6, 6]);
           pctx.beginPath();
           pctx.moveTo(artBox.x + A.x * artBox.w, artBox.y + A.y * artBox.h);
@@ -757,45 +1101,71 @@ function createWeChatApp(options = {}) {
           const sy = artBox.y + starPt.y * artBox.h;
           pctx.save();
           if (litSet.has(starPt.idx)) {
-            pctx.fillStyle = theme.accentHex || '#E0A854';
-            pctx.beginPath(); pctx.arc(sx, sy, 8.5, 0, Math.PI * 2); pctx.fill();
+            if (typeof Renderer.drawCelestialStar === 'function') {
+              Renderer.drawCelestialStar(pctx, sx, sy, 9.0, { glowRgb: '232, 184, 109', coreHex: '#FFF6E0', phase: starPt.idx * 0.5, t: 0 });
+            } else {
+              pctx.fillStyle = theme.accentHex || '#E8B86D';
+              pctx.beginPath(); pctx.arc(sx, sy, 8.5, 0, Math.PI * 2); pctx.fill();
+            }
           } else {
-            pctx.strokeStyle = 'rgba(120,114,106,0.40)';
+            pctx.strokeStyle = 'rgba(200, 214, 232, 0.40)';
             pctx.lineWidth = 2;
-            pctx.beginPath(); pctx.arc(sx, sy, 7.5, 0, Math.PI * 2); pctx.stroke();
+            pctx.beginPath(); pctx.arc(sx, sy, 7.2, 0, Math.PI * 2); pctx.stroke();
           }
           pctx.restore();
         }
       }
 
       pctx.save();
-      pctx.textAlign = 'center';
-      pctx.textBaseline = 'middle';
-      pctx.fillStyle = '#2E2A26';
-      pctx.font = '500 34px "Songti SC", "STSong", "PingFang SC", serif';
-      pctx.fillText(titleText, pw / 2, cardY + cardH - 170);
-      pctx.fillStyle = '#7E756B';
-      pctx.font = '400 22px "PingFang SC", sans-serif';
-      pctx.fillText(subText, pw / 2, cardY + cardH - 112);
-      pctx.fillStyle = 'rgba(126, 117, 107, 0.72)';
-      pctx.font = '400 18px "PingFang SC", sans-serif';
-      pctx.fillText('第三颗星 · 观星手账', pw / 2, cardY + cardH - 54);
+      const qrImgCol = assets.get('minigameQrCode');
+      if (qrImgCol) {
+        const lx = cardX + 44;
+        pctx.textAlign = 'left';
+        pctx.textBaseline = 'middle';
+        pctx.fillStyle = '#F2E7CF';
+        pctx.font = '400 32px "Songti SC", "STSong", "PingFang SC", serif';
+        pctx.fillText(titleText, lx, cardY + cardH - 166);
+        pctx.fillStyle = 'rgba(218, 226, 238, 0.72)';
+        pctx.font = '300 20px "PingFang SC", sans-serif';
+        pctx.fillText(String(subText || '').slice(0, 24), lx, cardY + cardH - 116);
+        pctx.fillStyle = 'rgba(232, 184, 109, 0.82)';
+        pctx.font = '300 17px "PingFang SC", sans-serif';
+        pctx.fillText('长按识别太阳码 · 微信搜《第三颗星绘》', lx, cardY + cardH - 64);
+
+        const qx = cardX + cardW - 92;
+        const qy = cardY + cardH - 116;
+        pctx.beginPath();
+        pctx.arc(qx, qy, 58, 0, Math.PI * 2);
+        pctx.fillStyle = '#FFFFFF';
+        pctx.fill();
+        pctx.strokeStyle = 'rgba(232, 184, 109, 0.68)';
+        pctx.lineWidth = 2;
+        pctx.stroke();
+        pctx.save();
+        pctx.beginPath();
+        pctx.arc(qx, qy, 55, 0, Math.PI * 2);
+        pctx.clip();
+        pctx.drawImage(qrImgCol, qx - 52, qy - 52, 104, 104);
+        pctx.restore();
+      } else {
+        pctx.textAlign = 'center';
+        pctx.textBaseline = 'middle';
+        pctx.fillStyle = '#F2E7CF';
+        pctx.font = '400 34px "Songti SC", "STSong", "PingFang SC", serif';
+        pctx.fillText(titleText, pw / 2, cardY + cardH - 170);
+        pctx.fillStyle = 'rgba(218, 226, 238, 0.72)';
+        pctx.font = '300 22px "PingFang SC", sans-serif';
+        pctx.fillText(subText, pw / 2, cardY + cardH - 112);
+        pctx.fillStyle = 'rgba(232, 184, 109, 0.76)';
+        pctx.font = '300 18px "PingFang SC", sans-serif';
+        pctx.fillText('第三颗星绘 · 拾光连星，静绘夜空', pw / 2, cardY + cardH - 54);
+      }
       pctx.restore();
 
       wxEnv.canvasToTempFilePath({
         canvas: poster, x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph, fileType: 'jpg', quality: 0.92,
         success: (res) => {
-          const tempFilePath = res && res.tempFilePath;
-          if (!tempFilePath) { showToast('星图导出失败'); return; }
-          if (typeof wxEnv.saveImageToPhotosAlbum === 'function') {
-            wxEnv.saveImageToPhotosAlbum({
-              filePath: tempFilePath,
-              success: () => { audio.stamp(); showToast('星图已保存至相册'); },
-              fail: () => { showToast('请在设置中开启相册权限后重试'); }
-            });
-          } else {
-            showToast('星图已生成');
-          }
+          saveTempImageToPhotosAlbum(res && res.tempFilePath, '星图已保存至相册');
         },
         fail: () => { showToast('星图导出失败，请重试'); }
       });
@@ -891,7 +1261,7 @@ function createWeChatApp(options = {}) {
   const MODE_STAR_COLORS = {
     couple: [{ r: 232, g: 146, b: 154 }, { r: 174, g: 152, b: 208 }, { r: 236, g: 176, b: 152 }, { r: 162, g: 178, b: 214 }],
     versus: [{ r: 240, g: 118, b: 108 }, { r: 90, g: 214, b: 210 }, { r: 238, g: 198, b: 116 }, { r: 178, g: 154, b: 232 }],
-    solo: [{ r: 224, g: 132, b: 100 }, { r: 148, g: 186, b: 142 }, { r: 184, g: 164, b: 206 }, { r: 142, g: 184, b: 218 }]
+    solo: [{ r: 238, g: 206, b: 142 }, { r: 168, g: 198, b: 224 }, { r: 224, g: 196, b: 158 }, { r: 158, g: 188, b: 214 }]
   };
 
   const hits = new wxUi.HitRegistry();
@@ -966,16 +1336,17 @@ function createWeChatApp(options = {}) {
     const cleanScore = Math.max(0, Math.floor(Number(score) || 0));
     if (!wxEnv || typeof wxEnv.setUserCloudStorage !== 'function' || !(cleanScore > 0)) return;
     try {
+      const kvPayload = JSON.stringify({
+        wxgame: {
+          score: cleanScore,
+          update_time: Math.floor(Date.now() / 1000)
+        }
+      });
       wxEnv.setUserCloudStorage({
-        KVDataList: [{
-          key: 'thirdstar_score',
-          value: JSON.stringify({
-            wxgame: {
-              score: cleanScore,
-              update_time: Math.floor(Date.now() / 1000)
-            }
-          })
-        }]
+        KVDataList: [
+          { key: 'score', value: kvPayload },
+          { key: 'thirdstar_score', value: kvPayload }
+        ]
       });
     } catch (_) {}
   }
@@ -1007,7 +1378,7 @@ function createWeChatApp(options = {}) {
   }
 
   function isNightVisual() {
-    return getActiveVisualMode() === 'versus';
+    return getActiveVisualMode() !== 'couple';
   }
 
   function parseWashRgb(rgbStr) {
@@ -1054,7 +1425,7 @@ function createWeChatApp(options = {}) {
 
   function drawAssetIcon(key, cx, cy, size, opts = {}) {
     const isNight = opts.isNight !== undefined ? opts.isNight : isNightVisual();
-    if (key === 'iconBack') {
+    if (key === 'iconBack' || isNight) {
       wxUi.drawFallbackIcon(ctx, key, cx, cy, size, Object.assign({ isNight }, opts));
       return;
     }
@@ -1836,9 +2207,10 @@ function createWeChatApp(options = {}) {
     const constellationTitle = typeof StreakConfig.formatConstellationTitle === 'function'
       ? StreakConfig.formatConstellationTitle(seed, nowDate)
       : 'NO.1209 · 折纸船座';
+    const isNightPlaque = mode !== 'couple';
     const galleryPlaque = typeof StreakConfig.formatGalleryPlaque === 'function'
-      ? StreakConfig.formatGalleryPlaque(nowDate, st.theme === 'night')
-      : `${nowDate.getFullYear()} · ${String(nowDate.getMonth() + 1).padStart(2, '0')} · ${String(nowDate.getDate()).padStart(2, '0')}  深夜绘于暖纸`;
+      ? StreakConfig.formatGalleryPlaque(nowDate, isNightPlaque)
+      : `${nowDate.getFullYear()} · ${String(nowDate.getMonth() + 1).padStart(2, '0')} · ${String(nowDate.getDate()).padStart(2, '0')}  静绘于星夜`;
     const rival = typeof StreakConfig.formatRivalQuote === 'function'
       ? StreakConfig.formatRivalQuote(stageNum || 1, Boolean(won), seed)
       : { name: '爱打盹的小猫头鹰', quote: won ? '你的星图真温柔呀！' : '歇一歇，明天的星星会更温柔。' };
@@ -1874,7 +2246,17 @@ function createWeChatApp(options = {}) {
       ? es.starRating
       : (won ? (microGoalResult && microGoalResult.completed ? 3 : 2) : ((es && es.scores && es.scores[1] > 0) ? 1 : 0));
 
+    const mySeatNum = (mode === 'room' && st.mySeat) ? st.mySeat : 1;
+    const oppSeatNum = mySeatNum === 1 ? 2 : 1;
+    const myScore = (es && es.scores && Number(es.scores[mySeatNum])) || 0;
+    const oppScore = (es && es.scores && Number(es.scores[oppSeatNum])) || 0;
+    const isDraw = myScore === oppScore && !won;
+
     return {
+      won: Boolean(won),
+      isDraw,
+      myScore,
+      oppScore,
       constellationTitle,
       galleryPlaque,
       highlightText,
@@ -1882,7 +2264,7 @@ function createWeChatApp(options = {}) {
       microGoalResult,
       starRating,
       rivalName: mode === 'room' ? '好友星旅人' : rival.name,
-      rivalQuote: mode === 'room' ? (won ? '这一局连得真漂亮，下次再约一盘！' : '差一点点就翻盘啦，再来一局吧！') : rival.quote,
+      rivalQuote: mode === 'room' ? (won ? '这一局连得真漂亮，下次再来一盘！' : '差一点点就翻盘啦，再来一局吧！') : rival.quote,
       achievementStamp: newlyEarned.length ? newlyEarned[0] : null,
       newlyEarned,
       artSnapshot,
@@ -2028,17 +2410,7 @@ function createWeChatApp(options = {}) {
       wxEnv.canvasToTempFilePath({
         canvas: poster, x: 0, y: 0, width: pw, height: ph, destWidth: pw, destHeight: ph, fileType: 'jpg', quality: 0.92,
         success: (res) => {
-          const tempFilePath = res && res.tempFilePath;
-          if (!tempFilePath) { showToast('纪念图导出失败'); return; }
-          if (typeof wxEnv.saveImageToPhotosAlbum === 'function') {
-            wxEnv.saveImageToPhotosAlbum({
-              filePath: tempFilePath,
-              success: () => { audio.stamp(); showToast('双人纪念图已保存至相册'); },
-              fail: () => { showToast('请在设置中开启相册权限后重试'); }
-            });
-          } else {
-            showToast('纪念图已生成');
-          }
+          saveTempImageToPhotosAlbum(res && res.tempFilePath, '双人纪念图已保存至相册');
         },
         fail: () => { showToast('纪念图导出失败，请重试'); }
       });
@@ -2086,7 +2458,7 @@ function createWeChatApp(options = {}) {
       trackEvent('tutorial_step', { step: curStep, status: 'complete' });
       audio.finish(true);
       if (curStep < 3) {
-        showToast(curStep === 1 ? '点亮成功！围出空心三角形就能收集星光' : '太棒啦！包围邻居就能同化它的星光');
+        showToast(curStep === 1 ? '点亮成功！围出实心三角形就能收集星光' : '太棒啦！包围邻居就能同化它的星光');
         addTimer(() => {
           if (st.screen === 'game' && st.mode === 'tutorial') {
             startTutorialMatch(curStep + 1);
@@ -2166,8 +2538,10 @@ function createWeChatApp(options = {}) {
 
     saveProgress();
     const usedProps = { rewind: es.rewindsUsed || 0 };
-    const reportedScore = es.commercialScore || 0;
-    const fallbackDust = CollectionCatalog.calcStardustFromTriangles(es.playerTrisCount || 0, false);
+    const p1Tris = Math.max(0, Number((es.scores && es.scores[1]) || es.playerTrisCount || 0));
+    const baseAutoScore = p1Tris * 10 + (won ? 50 : 10);
+    const reportedScore = Math.max(Number(es.commercialScore) || 0, baseAutoScore);
+    const fallbackDust = Math.max(1, CollectionCatalog.calcStardustFromTriangles(p1Tris, false));
 
     if (st.mode === 'streak') {
       trackEvent('stage_end', { runId: st.runId, stageNum: st.stageNum, won, score: reportedScore });
@@ -2182,7 +2556,9 @@ function createWeChatApp(options = {}) {
             actions: st.actionLog,
             usedProps,
             reportedScore,
-            pendingRevive: !won && st.revivedInStage < 1,
+            earnedStardust: fallbackDust,
+            nickname: st.nickname,
+            pendingRevive: false,
             _localWon: won
           });
           data = (res && res.data) || {};
@@ -2592,24 +2968,24 @@ function createWeChatApp(options = {}) {
   }
 
   const ROOM_ERROR_MESSAGES = {
-    invalid_preset: '房间模式配置无效，请重试',
+    invalid_preset: '星局模式配置无效，请重试',
     invalid_client: '玩家身份异常，请重新进入',
     missing_openid: '微信身份获取中，请稍候重试',
-    not_in_room: '你当前不在该房间中',
+    not_in_room: '你当前不在该星局中',
     version_conflict: '',
     cloud_unavailable: '网络波动，请重试',
     unauthorized_client: '联机身份同步中，请稍候重试',
     seat_mismatch: '座位同步中，请重试',
     not_your_turn: '还没轮到你的回合哦',
-    invalid_max_players: '房间人数设置无效',
-    rooms_full: '当前房间已满，请稍后再试',
-    room_not_found: '未找到该房间，请检查 4 位房号',
-    room_full: '该房间人数已满',
+    invalid_max_players: '星局人数设置无效',
+    rooms_full: '当前星局席位已满，请稍后再试',
+    room_not_found: '未找到该星局，请检查 4 位局号',
+    room_full: '该星局人数已满',
     match_already_started: '对局已开始，无法加入',
     match_in_progress: '对局已在进行中',
     match_not_playing: '当前对局未在进行中',
-    room_not_waiting: '对局已开始，无法修改房间设置',
-    not_host: '仅房主可执行此操作',
+    room_not_waiting: '对局已开始，无法修改星局设置',
+    not_host: '仅发起人可执行此操作',
     not_enough_players: '至少需要 2 位玩家才能开始',
     cannot_evict_human: '无法减少人数，请先等待玩家离开'
   };
@@ -2637,7 +3013,12 @@ function createWeChatApp(options = {}) {
 
     if (artImg) {
       ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.55 : 0.88);
-      ctx.drawImage(artImg, x, y, w, h);
+      const iw = artImg.naturalWidth || artImg.width || w;
+      const ih = artImg.naturalHeight || artImg.height || h;
+      const scale = Math.max(w / iw, h / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      ctx.drawImage(artImg, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
     } else if (theme.id === 'spring_kite') {
       // 清新水彩风：暖鹅黄到天青渐变 + 青绿远山 + 手工纸鸢与飘带
       ctx.globalAlpha = opts.imgAlpha ?? (isNight ? 0.65 : 0.92);
@@ -2867,21 +3248,44 @@ function createWeChatApp(options = {}) {
   function handleJoinRoomByCodeTap() {
     if (!wxEnv || typeof wxEnv.showModal !== 'function') return;
     wxEnv.showModal({
-      title: '加入好友房间',
+      title: '加入好友星局',
       content: '',
       editable: true,
-      placeholderText: '请输入 4 位数字房间号',
+      placeholderText: '请输入 4 位数字局号',
       success: (res) => {
         if (!res || !res.confirm) return;
         const code = String(res.content || '').replace(/\s+/g, '');
         if (!/^\d{4}$/.test(code)) {
-          showToast('请输入 4 位数字房间号');
+          showToast('请输入 4 位数字局号');
           return;
         }
         openRoomModal(code);
-        showToast(`正在加入房间 #${code}…`);
+        showToast(`正在加入星局 #${code}…`);
       }
     });
+  }
+
+  const CLIENT_BLOCKED_NICKNAME_RE = /(色情|黄片|约炮|裸聊|嫖娼|赌博|博彩|六合彩|时时彩|赌场|网赌|办证|发票|代孕|迷药|冰毒|海洛因|大麻|枪支|炸药|邪教|法轮功|翻墙|梯子|vpn|代考|作弊器|外挂|习近平|共产党|台独|港独|藏独|疆独|反共|六四|天安门)/i;
+
+  function showSecurityRejectAlert(msg) {
+    const text = String(msg || '昵称包含敏感或不适当内容，请修改后重试');
+    showToast(text, 3000);
+    if (wxEnv && typeof wxEnv.showModal === 'function') {
+      try {
+        wxEnv.showModal({
+          title: '昵称未通过审核',
+          content: text,
+          showCancel: false,
+          confirmText: '知道了'
+        });
+        return;
+      } catch (_) {}
+    }
+    if (wxEnv && typeof wxEnv.showToast === 'function') {
+      try {
+        wxEnv.showToast({ title: text.slice(0, 20), icon: 'none', duration: 2600 });
+      } catch (_) {}
+    }
   }
 
   function isValidWeChatNickname(name) {
@@ -2892,15 +3296,20 @@ function createWeChatApp(options = {}) {
   async function applyResolvedNickname(rawName, opts = {}) {
     const clean = String(rawName || '').trim().slice(0, 12);
     if (!clean) return false;
+    if (CLIENT_BLOCKED_NICKNAME_RE.test(clean)) {
+      if (!opts.silent) showSecurityRejectAlert('昵称包含违规敏感词，请修改后重试');
+      return false;
+    }
     try {
       const up = await transport.updateNickname(st.userId, clean);
-      if (up && up.ok && up.user && up.user.nickname) {
-        st.nickname = up.user.nickname;
-      } else {
-        st.nickname = clean;
+      if (!up || !up.ok) {
+        if (!opts.silent) showSecurityRejectAlert((up && up.message) || '昵称包含敏感或不适当内容，请修改后重试');
+        return false;
       }
+      st.nickname = (up.user && up.user.nickname) ? up.user.nickname : clean;
     } catch (_) {
-      st.nickname = clean;
+      if (!opts.silent) showSecurityRejectAlert('内容安全校验未通过，请稍后重试');
+      return false;
     }
     if (Adapter) Adapter.setNickname(st.nickname, storage);
     if (st.roomData || st.roomCode) {
@@ -3029,9 +3438,13 @@ function createWeChatApp(options = {}) {
   async function submitEditedNickname(rawValue) {
     const clean = String(rawValue || '').trim().slice(0, 12);
     if (!clean) return;
+    if (CLIENT_BLOCKED_NICKNAME_RE.test(clean)) {
+      showSecurityRejectAlert('昵称包含违规敏感词，请修改后重试');
+      return;
+    }
     const up = await transport.updateNickname(st.userId, clean);
     if (!up || !up.ok) {
-      showToast('昵称包含受限词或格式不符，换个名字试试吧');
+      showSecurityRejectAlert((up && up.message) || '昵称包含敏感或不适当内容，请修改后重试');
       return;
     }
     if (up.user && up.user.nickname) {
@@ -3146,6 +3559,59 @@ function createWeChatApp(options = {}) {
       ctx.fillStyle = r.color;
       ctx.fillText(r.text, cursorX, y + (r.dy || 0));
       cursorX += widths[i] + (r.gap || 0);
+    }
+    ctx.restore();
+  }
+
+  // Serene luminous celestial star (soft aura + razor-fine 4-point flare + bright core, zero cartoon face)
+  function drawCelestialStar(ctx, x, y, r, opts = {}) {
+    const rgb = opts.rgb || '242, 224, 174';
+    const selected = Boolean(opts.selected);
+    const dim = Boolean(opts.dim);
+    const now = opts.now || Date.now();
+    const phase = opts.phase || 0;
+    const pulse = 0.5 + 0.5 * Math.sin(now * 0.0024 + phase);
+    const alpha = dim ? 0.26 : (selected ? 1.0 : (0.86 + pulse * 0.14));
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Soft starlight bloom
+    const haloR = r * (selected ? 2.4 : 1.85);
+    const halo = ctx.createRadialGradient(x, y, 0.5, x, y, haloR);
+    halo.addColorStop(0, `rgba(${rgb}, ${selected ? 0.52 : 0.34})`);
+    halo.addColorStop(0.45, `rgba(${rgb}, ${selected ? 0.18 : 0.10})`);
+    halo.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Fine 4-point celestial star flare
+    const flare = r * (selected ? 1.35 : (0.98 + pulse * 0.12));
+    const waist = Math.max(1.4, r * 0.18);
+    ctx.fillStyle = `rgba(${rgb}, 0.94)`;
+    ctx.beginPath();
+    ctx.moveTo(x, y - flare);
+    ctx.quadraticCurveTo(x + waist * 0.45, y - waist * 0.45, x + flare * 0.88, y);
+    ctx.quadraticCurveTo(x + waist * 0.45, y + waist * 0.45, x, y + flare);
+    ctx.quadraticCurveTo(x - waist * 0.45, y + waist * 0.45, x - flare * 0.88, y);
+    ctx.quadraticCurveTo(x - waist * 0.45, y - waist * 0.45, x, y - flare);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp luminous white-ivory core
+    ctx.fillStyle = '#FFFDF6';
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(2.0, r * 0.26), 0, Math.PI * 2);
+    ctx.fill();
+
+    if (selected) {
+      ctx.strokeStyle = `rgba(${rgb}, 0.78)`;
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.arc(x, y, r * 1.48, 0, Math.PI * 2);
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -3299,16 +3765,16 @@ function createWeChatApp(options = {}) {
   function renderHome(now) {
     const menuBottom = cachedMenuBottom;
 
-    // 0. Subtle 60fps ambient layer: slow-drifting stardust motes & lighthouse ~4s breathing warm-gold glow
+    // 0. Subtle 60fps ambient layer: quiet lighthouse breath (bottom-left headland) & sparse drifting stardust
     ctx.save();
-    const lighthouseCycle = 0.5 + 0.5 * Math.sin(now * 0.00157); // ~4s gentle breath
-    const lhX = viewW * 0.725;
-    const lhY = viewH * 0.805;
-    const lhRad = 44 + lighthouseCycle * 18;
-    const lhGlow = ctx.createRadialGradient(lhX, lhY, 2, lhX, lhY, lhRad);
-    lhGlow.addColorStop(0, `rgba(255, 232, 166, ${(0.34 + lighthouseCycle * 0.24).toFixed(3)})`);
-    lhGlow.addColorStop(0.45, `rgba(248, 214, 134, ${(0.14 + lighthouseCycle * 0.12).toFixed(3)})`);
-    lhGlow.addColorStop(1, 'rgba(248, 214, 134, 0)');
+    const lighthouseCycle = 0.5 + 0.5 * Math.sin(now * 0.0014);
+    const lhX = viewW * 0.245;
+    const lhY = viewH * 0.768;
+    const lhRad = 28 + lighthouseCycle * 12;
+    const lhGlow = ctx.createRadialGradient(lhX, lhY, 1, lhX, lhY, lhRad);
+    lhGlow.addColorStop(0, `rgba(255, 230, 162, ${(0.28 + lighthouseCycle * 0.20).toFixed(3)})`);
+    lhGlow.addColorStop(0.5, `rgba(240, 202, 124, ${(0.10 + lighthouseCycle * 0.08).toFixed(3)})`);
+    lhGlow.addColorStop(1, 'rgba(240, 202, 124, 0)');
     ctx.fillStyle = lhGlow;
     ctx.beginPath();
     ctx.arc(lhX, lhY, lhRad, 0, Math.PI * 2);
@@ -3316,126 +3782,76 @@ function createWeChatApp(options = {}) {
 
     for (let i = 0; i < HOME_DUST_MOTES.length; i++) {
       const m = HOME_DUST_MOTES[i];
-      const mx = viewW * m.x + Math.sin(now * m.sp + m.ph) * m.sx;
-      const my = viewH * m.y + Math.cos(now * m.sp * 0.85 + m.ph) * m.sy;
-      const ma = 0.16 + 0.24 * (0.5 + 0.5 * Math.sin(now * 0.0014 + m.ph * 1.7));
-      ctx.fillStyle = `rgba(232, 196, 120, ${ma.toFixed(3)})`;
+      const mx = viewW * m.x + Math.sin(now * m.sp * 0.7 + m.ph) * (m.sx * 0.6);
+      const my = viewH * m.y + Math.cos(now * m.sp * 0.6 + m.ph) * (m.sy * 0.6);
+      const ma = 0.12 + 0.20 * (0.5 + 0.5 * Math.sin(now * 0.0012 + m.ph * 1.7));
+      ctx.fillStyle = `rgba(236, 224, 192, ${ma.toFixed(3)})`;
       ctx.beginPath();
-      ctx.arc(mx, my, m.r, 0, Math.PI * 2);
+      ctx.arc(mx, my, Math.min(1.35, m.r * 0.8), 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
 
-    // Top-left functional cluster (avoiding top-right WeChat capsule):
-    // 1) Highlighted warm-gold watercolor capsule for Starlight Rank ([Crown] 星光榜)
-    // 2) Light hand-drawn icons with 10.5px soft charcoal labels for Journal & Sound (generous vertical spacing)
+    // 1. Top-left whisper-quiet monochrome vector line icons (zero pasted colorful PNGs, >=48px hit targets)
     const rowCenterY = Math.max(safeTop + 22, menuBottom - 16);
-
-    // 1. Starlight Rank capsule pill (translucent warm-gold watercolor wash + soft warm shadow + subtle sheen)
-    const rankX = 16;
-    const rankW = 92;
-    const rankH = 34;
-    const rankY = Math.round(rowCenterY - rankH / 2);
-    const rankR = rankH / 2;
-
-    ctx.save();
-    // Soft warm ambient shadow (borderless)
-    wxUi.roundRectPath(ctx, rankX, rankY + 3, rankW, rankH, rankR);
-    ctx.fillStyle = 'rgba(186, 136, 54, 0.14)';
-    ctx.fill();
-    wxUi.roundRectPath(ctx, rankX, rankY + 1.2, rankW, rankH, rankR);
-    ctx.fillStyle = 'rgba(186, 136, 54, 0.09)';
-    ctx.fill();
-
-    // Translucent warm-gold watercolor gradient body
-    wxUi.roundRectPath(ctx, rankX, rankY, rankW, rankH, rankR);
-    const rankGrad = ctx.createLinearGradient(rankX, rankY, rankX + rankW, rankY + rankH);
-    rankGrad.addColorStop(0, 'rgba(248, 224, 158, 0.84)');
-    rankGrad.addColorStop(0.55, 'rgba(238, 198, 114, 0.78)');
-    rankGrad.addColorStop(1, 'rgba(244, 214, 142, 0.82)');
-    ctx.fillStyle = rankGrad;
-    ctx.fill();
-
-    // Subtle luminous watercolor sheen on upper-left
-    ctx.save();
-    wxUi.roundRectPath(ctx, rankX, rankY, rankW, rankH, rankR);
-    ctx.clip();
-    const sheen = ctx.createRadialGradient(rankX + rankW * 0.28, rankY + rankH * 0.25, 0, rankX + rankW * 0.28, rankY + rankH * 0.25, rankW * 0.62);
-    sheen.addColorStop(0, 'rgba(255, 253, 244, 0.42)');
-    sheen.addColorStop(1, 'rgba(255, 253, 244, 0)');
-    ctx.fillStyle = sheen;
-    ctx.fillRect(rankX, rankY, rankW, rankH);
-    ctx.restore();
-
-    drawAssetIcon('iconRank', rankX + 20, rowCenterY, 17, { isNight: false, color: '#6A4C1E' });
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#563D18';
-    ctx.font = wxFont.font(12.5, 500);
-    ctx.fillText('星光榜', rankX + 34, rowCenterY + 0.5);
-    ctx.restore();
-
-    // Generous >= 44px height hit target
-    hits.addRect('home_lb', rankX - 4, rowCenterY - 22, rankW + 8, 44, () => {
-      audio.select();
-      openLeaderboardModal('daily');
-    });
-
-    // 2. Journal & Sound entries: clear vertical breathing room so icon bottom never touches 「手」 top stroke
-    const subEntries = [
+    const homeEntries = [
+      {
+        id: 'home_lb',
+        key: 'iconRank',
+        label: '星光榜',
+        cx: 38,
+        color: 'rgba(236, 214, 164, 0.86)',
+        onTap: () => { audio.select(); openLeaderboardModal('daily'); }
+      },
       {
         id: 'home_col',
         key: 'iconJournal',
         label: '手账',
-        cx: rankX + rankW + 28,
+        cx: 94,
+        color: 'rgba(228, 232, 240, 0.76)',
         onTap: () => { audio.select(); openCollectionModal(); }
       },
       {
         id: 'home_sound',
         key: audio.enabled ? 'iconSoundOn' : 'iconSoundOff',
         label: audio.enabled ? '音效' : '静音',
-        cx: rankX + rankW + 76,
+        cx: 146,
+        color: 'rgba(228, 232, 240, 0.76)',
         onTap: () => { audio.enabled = !audio.enabled; if (audio.enabled) audio.select(); }
       }
     ];
 
-    for (let i = 0; i < subEntries.length; i++) {
-      const item = subEntries[i];
-      drawAssetIcon(item.key, item.cx, rowCenterY - 7.5, 19, { isNight: false, color: '#4A433C' });
+    for (let i = 0; i < homeEntries.length; i++) {
+      const item = homeEntries[i];
+      wxUi.drawFallbackIcon(ctx, item.key, item.cx, rowCenterY - 6, 16, { isNight: true, color: item.color });
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#6A625A';
-      ctx.font = wxFont.font(10.5, 400);
-      ctx.fillText(item.label, item.cx, rowCenterY + 14.5);
+      ctx.fillStyle = 'rgba(228, 232, 240, 0.68)';
+      ctx.font = wxFont.font(11.5, 400);
+      ctx.fillText(item.label, item.cx, rowCenterY + 14);
       ctx.restore();
-      hits.addRect(item.id, item.cx - 22, rowCenterY - 22, 44, 46, item.onTap);
+      hits.addRect(item.id, item.cx - 24, rowCenterY - 22, 48, 48, item.onTap);
     }
 
-    // Upper-middle centerpiece: light three-color mini constellation with staggered gentle float & blinking
+    // 2. Sculptural quiet centerpiece in pure deep-blue sky: 3 luminous celestial stars & gossamer gold threads
     const cx = viewW / 2;
-    const constCy = Math.round(viewH * 0.27);
-    const floatTop = Math.sin(now * 0.0017 + 0.2) * 3.0;
-    const floatLeft = Math.sin(now * 0.0017 + 1.8) * 2.6;
-    const floatRight = Math.sin(now * 0.0017 + 3.4) * 2.8;
-    const floatDy = (floatTop + floatLeft + floatRight) / 3;
-    const sTop = { x: cx + 24, y: constCy - 46 + floatTop };
-    const sLeft = { x: cx - 54, y: constCy + 16 + floatLeft };
-    const sRight = { x: cx + 48, y: constCy + 42 + floatRight };
+    const constCy = Math.round(viewH * 0.242);
+    const floatTop = Math.sin(now * 0.0011 + 0.2) * 2.0;
+    const floatLeft = Math.sin(now * 0.0011 + 1.8) * 1.7;
+    const floatRight = Math.sin(now * 0.0011 + 3.4) * 1.9;
+    const sTop = { x: cx + 18, y: constCy - 44 + floatTop };
+    const sLeft = { x: cx - 50, y: constCy + 16 + floatLeft };
+    const sRight = { x: cx + 46, y: constCy + 34 + floatRight };
 
     ctx.save();
-    // Soft blush + pale sky (or active collection theme) watercolor triangle wash inside the 3 stars
+    // Whisper-thin translucent nebula wash inside the triangle
     const activeHomeTheme = getActiveCollectionTheme();
+    const washRgb = (activeHomeTheme && activeHomeTheme.washRgb) ? activeHomeTheme.washRgb : '232, 198, 128';
     const washGrad = ctx.createLinearGradient(sLeft.x, sTop.y, sRight.x, sRight.y);
-    if (activeHomeTheme && activeHomeTheme.washRgb) {
-      washGrad.addColorStop(0, `rgba(${activeHomeTheme.washRgb}, 0.32)`);
-      washGrad.addColorStop(0.55, `rgba(${activeHomeTheme.washRgb}, 0.18)`);
-      washGrad.addColorStop(1, 'rgba(182, 210, 214, 0.24)');
-    } else {
-      washGrad.addColorStop(0, 'rgba(244, 198, 182, 0.28)');
-      washGrad.addColorStop(0.55, 'rgba(245, 220, 206, 0.22)');
-      washGrad.addColorStop(1, 'rgba(182, 210, 214, 0.28)');
-    }
+    washGrad.addColorStop(0, `rgba(${washRgb}, 0.14)`);
+    washGrad.addColorStop(0.55, `rgba(${washRgb}, 0.07)`);
+    washGrad.addColorStop(1, 'rgba(148, 188, 224, 0.12)');
     ctx.fillStyle = washGrad;
     ctx.beginPath();
     ctx.moveTo(sTop.x, sTop.y);
@@ -3444,95 +3860,94 @@ function createWeChatApp(options = {}) {
     ctx.closePath();
     ctx.fill();
 
-    // Thin hand-drawn pencil lines with subtle gap around each star
-    const drawTrimLine = (a, b) => {
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
+    // Gossamer fine starlight threads between the 3 stars
+    const drawTrimLine = (aPt, bPt) => {
+      const dx = bPt.x - aPt.x;
+      const dy = bPt.y - aPt.y;
       const len = Math.hypot(dx, dy) || 1;
-      const pad = 18;
+      const pad = 13;
       if (len <= pad * 2) return;
       ctx.beginPath();
-      ctx.moveTo(a.x + (dx / len) * pad, a.y + (dy / len) * pad);
-      ctx.lineTo(b.x - (dx / len) * pad, b.y - (dy / len) * pad);
+      ctx.moveTo(aPt.x + (dx / len) * pad, aPt.y + (dy / len) * pad);
+      ctx.lineTo(bPt.x - (dx / len) * pad, bPt.y - (dy / len) * pad);
       ctx.stroke();
     };
-    ctx.strokeStyle = 'rgba(116, 110, 102, 0.68)';
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(232, 204, 142, 0.56)';
+    ctx.lineWidth = 0.95;
     ctx.lineCap = 'round';
     drawTrimLine(sTop, sLeft);
     drawTrimLine(sTop, sRight);
     drawTrimLine(sLeft, sRight);
 
-    // Tiny 4-point sparkles & micro-dots around the mini constellation
-    const drawMiniSparkle = (sx, sy, sr, alpha) => {
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = '#7E766C';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - sr);
-      ctx.quadraticCurveTo(sx, sy, sx + sr, sy);
-      ctx.quadraticCurveTo(sx, sy, sx, sy + sr);
-      ctx.quadraticCurveTo(sx, sy, sx - sr, sy);
-      ctx.quadraticCurveTo(sx, sy, sx, sy - sr);
-      ctx.stroke();
-      ctx.restore();
-    };
-    const spPulse = 0.55 + 0.35 * Math.sin(now * 0.0024);
-    drawMiniSparkle(cx - 36, constCy - 32 + floatDy, 6.5, spPulse);
-    drawMiniSparkle(cx + 56, constCy - 14 + floatDy, 4.5, 0.72);
-    drawMiniSparkle(cx - 28, constCy + 48 + floatDy, 5.0, 0.68);
-    ctx.fillStyle = 'rgba(130, 122, 112, 0.52)';
-    for (const [dx, dy, dr] of [[-12, -40, 1.4], [64, 14, 1.8], [16, 56, 1.3], [-48, 42, 1.2]]) {
-      ctx.beginPath();
-      ctx.arc(cx + dx, constCy + dy + floatDy * 0.6, dr, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Three chubby hand-drawn watercolor stars (top star adapts to active collection theme if chosen)
-    const topStarCol = activeHomeTheme ? parseWashRgb(activeHomeTheme.washRgb) : { r: 244, g: 204, b: 112 };
-    Renderer.drawChubbyStar(ctx, sTop.x, sTop.y, 16, { mood: 'idle', isNight: false, t: now, phase: 0.2, color: topStarCol });
-    Renderer.drawChubbyStar(ctx, sLeft.x, sLeft.y, 15.5, { mood: 'idle', isNight: false, t: now, phase: 1.4, color: { r: 238, g: 152, b: 132 } });
-    Renderer.drawChubbyStar(ctx, sRight.x, sRight.y, 15.5, { mood: 'idle', isNight: false, t: now, phase: 2.6, color: { r: 174, g: 202, b: 204 } });
+    // Three pure luminous celestial stars (zero cartoon faces)
+    drawCelestialStar(ctx, sTop.x, sTop.y, 11.5, { rgb: '248, 224, 158', now, phase: 0.2 });
+    drawCelestialStar(ctx, sLeft.x, sLeft.y, 10.0, { rgb: '236, 196, 128', now, phase: 1.6 });
+    drawCelestialStar(ctx, sRight.x, sRight.y, 10.0, { rgb: '164, 204, 232', now, phase: 3.0 });
     ctx.restore();
 
-    // Minimalist subtitle only (no big title) — leaves breathing room above buttons & hill lighthouse
-    const subY = Math.round(viewH * 0.53);
+    // 3. Daily Global Astronomy Dispatch floating serenely in uncluttered sky (1-2 lines + authoritative source)
+    const cosmos = st.dailyCosmos || DailyCosmos.getLocalDailyCosmos();
+    const subY = Math.round(viewH * 0.405);
+    const maxCosmosW = Math.min(viewW - 64, 304);
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.globalAlpha = 0.76;
-    ctx.fillStyle = '#8A817A';
-    ctx.font = wxFont.font(15, 400);
-    ctx.fillText('连星成面 · 静绘星图', cx, subY);
+    ctx.fillStyle = 'rgba(246, 236, 214, 0.90)';
+    ctx.font = wxFont.font(14.2, 400, 'serif');
+    const cosmosLines = wrapTextLines(ctx, cosmos.headline, maxCosmosW, 2);
+    const lineStep = 22;
+    const blockStartY = cosmosLines.length > 1 ? subY - lineStep * 0.45 : subY;
+    for (let i = 0; i < cosmosLines.length; i++) {
+      ctx.fillText(cosmosLines[i], cx, blockStartY + i * lineStep);
+    }
+
+    // Subtle champagne-gold source attribution with delicate flanking hairlines
+    const attrY = blockStartY + (cosmosLines.length - 1) * lineStep + 22;
+    const attrText = `${cosmos.dateLabel} · ${cosmos.source}`;
+    ctx.font = wxFont.font(10.5, 400);
+    const attrW = ctx.measureText(attrText).width;
+    ctx.fillStyle = 'rgba(232, 198, 128, 0.74)';
+    ctx.fillText(attrText, cx, attrY);
+
+    ctx.strokeStyle = 'rgba(232, 198, 128, 0.34)';
+    ctx.lineWidth = 0.8;
+    const tickGap = 8;
+    const tickLen = 14;
+    ctx.beginPath();
+    ctx.moveTo(cx - attrW / 2 - tickGap - tickLen, attrY);
+    ctx.lineTo(cx - attrW / 2 - tickGap, attrY);
+    ctx.moveTo(cx + attrW / 2 + tickGap, attrY);
+    ctx.lineTo(cx + attrW / 2 + tickGap + tickLen, attrY);
+    ctx.stroke();
     ctx.restore();
 
-    // Lower-middle dual watercolor brushstroke capsule buttons (kept cleanly above bottom 20% hill & lighthouse)
-    const btnW = Math.min(208, viewW - 110);
-    const btnH = 48;
-    const btnGap = 18;
+    // Tappable hit area opens full 「今夜星讯」 observatory card
+    const cosmosHitH = (cosmosLines.length > 1 ? lineStep : 0) + 46;
+    hits.addRect('home_cosmos', cx - maxCosmosW / 2 - 8, blockStartY - 16, maxCosmosW + 16, cosmosHitH, () => {
+      audio.select();
+      st.modal = 'cosmos';
+    }, 6);
+
+    // 4. Diegetic constellation-filament entries suspended cleanly in open sky (well above the bottom 25% lighthouse & sea)
+    const btnW = Math.min(220, viewW - 96);
+    const btnH = 44;
     const btnX = Math.round((viewW - btnW) / 2);
-    const maxButtonsBottom = Math.round(viewH * 0.765);
-    const btn1Y = Math.min(Math.round(viewH * 0.615), maxButtonsBottom - (btnH * 2 + btnGap));
-    const btn2Y = btn1Y + btnH + btnGap;
+    const btn1Y = Math.round(viewH * 0.525);
+    const btn2Y = Math.round(viewH * 0.615);
 
     const homeBtns = [
       {
         id: 'home_start',
         y: btn1Y,
         label: '单人模式',
-        palette: 'apricot',
-        textColor: '#2E2A26',
-        seed: 13,
+        primary: true,
         onTap: () => { audio.select(); startStreakMatch({ restart: false }); }
       },
       {
         id: 'home_room',
         y: btn2Y,
         label: '双人模式',
-        palette: 'indigo',
-        textColor: '#FFFFFF',
-        seed: 29,
+        primary: false,
         onTap: () => { audio.select(); openRoomModal(null, { roomMode: 'versus', presetKey: 'classic', maxPlayers: 2 }); }
       }
     ];
@@ -3541,18 +3956,59 @@ function createWeChatApp(options = {}) {
       let pressScale = 1;
       if (st.homePress && st.homePress.id === btn.id) {
         const dt = now - st.homePress.at;
-        if (dt >= 0 && dt < 140) pressScale = 1 - 0.035 * Math.sin((dt / 140) * Math.PI);
+        if (dt >= 0 && dt < 140) pressScale = 1 - 0.03 * Math.sin((dt / 140) * Math.PI);
         else if (dt >= 140) st.homePress = null;
       }
+      const midY = btn.y + btnH / 2;
       ctx.save();
-      ctx.translate(btnX + btnW / 2, btn.y + btnH / 2);
+      ctx.translate(cx, midY);
       ctx.scale(pressScale, pressScale);
-      wxUi.drawWatercolorBrushPill(ctx, -btnW / 2, -btnH / 2, btnW, btnH, btn.label, {
-        palette: btn.palette,
-        textColor: btn.textColor,
-        font: wxFont.font(17.5, 400),
-        seed: btn.seed
-      });
+
+      if (btn.primary) {
+        // Soft warm starlight aura + gossamer horizontal starlight filaments ending in tiny star-nodes (zero clunky oval box)
+        const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, btnW * 0.52);
+        aura.addColorStop(0, 'rgba(236, 196, 124, 0.22)');
+        aura.addColorStop(0.6, 'rgba(236, 196, 124, 0.06)');
+        aura.addColorStop(1, 'rgba(236, 196, 124, 0)');
+        ctx.fillStyle = aura;
+        ctx.fillRect(-btnW * 0.6, -24, btnW * 1.2, 48);
+
+        // Left & right delicate constellation filaments
+        const lineInner = 54;
+        const lineOuter = btnW * 0.48;
+        ctx.strokeStyle = 'rgba(236, 206, 144, 0.58)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-lineOuter, 0); ctx.lineTo(-lineInner, 0);
+        ctx.moveTo(lineInner, 0); ctx.lineTo(lineOuter, 0);
+        ctx.stroke();
+
+        // Tiny glowing endpoint star-nodes
+        ctx.fillStyle = '#F6DFAA';
+        ctx.beginPath();
+        ctx.arc(-lineOuter, 0, 2.2, 0, Math.PI * 2);
+        ctx.arc(lineOuter, 0, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#FAF0D7';
+        ctx.font = wxFont.font(17, 500);
+        ctx.fillText(btn.label, 0, 0.5);
+      } else {
+        // Secondary quiet moonlit text flanked by minimal star-dots
+        ctx.fillStyle = 'rgba(182, 204, 228, 0.55)';
+        ctx.beginPath();
+        ctx.arc(-48, 0, 1.5, 0, Math.PI * 2);
+        ctx.arc(48, 0, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(226, 234, 246, 0.78)';
+        ctx.font = wxFont.font(15, 400);
+        ctx.fillText(btn.label, 0, 0.5);
+      }
       ctx.restore();
 
       hits.addRect(btn.id, btnX, btn.y, btnW, btnH, () => {
@@ -3565,21 +4021,21 @@ function createWeChatApp(options = {}) {
     const es = st.engineState;
     if (!es) return;
     const visualMode = getActiveVisualMode();
-    const isNight = visualMode === 'versus';
     const isCouple = visualMode === 'couple';
     const isVersus = visualMode === 'versus';
+    const isNight = !isCouple;
     const modePal = (Renderer.MODE_PALETTES && Renderer.MODE_PALETTES[visualMode]) || (isNight ? Renderer.PALETTE.dark : Renderer.PALETTE.light);
     const hexP1 = getSeatColorForCurrentMode(1).hex;
     const hexP2 = getSeatColorForCurrentMode(2).hex;
-    const inkMain = isVersus ? '#F4EFE6' : (isCouple ? '#3E3236' : '#3A3530');
-    const inkMuted = isVersus ? 'rgba(244, 239, 230, 0.72)' : (isCouple ? '#7E6B72' : '#6E665D');
+    const inkMain = isNight ? '#F2E7CF' : '#3E3236';
+    const inkMuted = isNight ? 'rgba(218, 226, 238, 0.68)' : '#7E6B72';
 
     const layout = computeGameLayout();
     const yTop = layout.yTop;
 
     // Row 1: Top-left bare '<' back chevron, Top-right bare '||' pause icon (v3-02/03/04)
     const iconY = yTop + 14;
-    drawAssetIcon('iconBack', 28, iconY, 22, { isNight, color: isVersus ? '#E8D5A8' : inkMain });
+    drawAssetIcon('iconBack', 28, iconY, 22, { isNight, color: isNight ? '#E8D5A8' : inkMain });
     hits.addCircle('game_back', 28, iconY, 26, () => {
       audio.select();
       clearAllTimers();
@@ -3592,7 +4048,7 @@ function createWeChatApp(options = {}) {
       st.screen = 'home'; st.modal = null; refreshProfile();
     });
 
-    drawAssetIcon('iconPause', viewW - 28, iconY, 20, { isNight, color: isVersus ? '#E8D5A8' : inkMain });
+    drawAssetIcon('iconPause', viewW - 28, iconY, 20, { isNight, color: isNight ? '#E8D5A8' : inkMain });
     hits.addCircle('game_pause', viewW - 28, iconY, 24, () => { audio.select(); st.modal = 'pause'; });
 
     // Row 1 Center: Clear Stage & Total Score header in solo mode (or Mode label in tutorial)
@@ -4095,8 +4551,55 @@ function createWeChatApp(options = {}) {
         }
       }
       if (st.pointer.dragging) {
-        ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = `rgba(${activeRgb}, 0.55)`;
-        ctx.beginPath(); ctx.moveTo(src.x, src.y); ctx.lineTo(st.pointer.x, st.pointer.y); ctx.stroke(); ctx.restore();
+        const hoverHit = starHit(st.pointer.x, st.pointer.y);
+        const hoverBlocked = hoverHit !== null && hoverHit !== st.selectedStar && typeof Engine.getEdgeBlockReason === 'function'
+          ? Engine.getEdgeBlockReason(es, st.selectedStar, hoverHit)
+          : null;
+        const isHoverInvalid = Boolean(hoverBlocked && !hoverBlocked.ok && hoverBlocked.reason !== 'exists');
+        const endPt = (hoverHit !== null && hoverHit !== st.selectedStar && es.stars[hoverHit]) ? es.stars[hoverHit] : st.pointer;
+        ctx.save();
+        ctx.setLineDash(isHoverInvalid ? [3, 4] : [4, 4]);
+        ctx.lineWidth = isHoverInvalid ? 2.0 : 1.8;
+        ctx.strokeStyle = isHoverInvalid ? 'rgba(206, 86, 76, 0.78)' : `rgba(${activeRgb}, 0.62)`;
+        ctx.beginPath(); ctx.moveTo(src.x, src.y); ctx.lineTo(endPt.x, endPt.y); ctx.stroke();
+        if (isHoverInvalid && hoverBlocked.reason === 'star' && es.stars[hoverBlocked.blockerId]) {
+          const blk = es.stars[hoverBlocked.blockerId];
+          ctx.setLineDash([]);
+          ctx.strokeStyle = 'rgba(206, 86, 76, 0.85)';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath(); ctx.arc(blk.x, blk.y, 17, 0, Math.PI * 2); ctx.stroke();
+        } else if (isHoverInvalid && hoverBlocked.reason === 'edge' && hoverBlocked.blockerEdge) {
+          const ea = es.stars[hoverBlocked.blockerEdge.a];
+          const eb = es.stars[hoverBlocked.blockerEdge.b];
+          if (ea && eb) {
+            ctx.setLineDash([]);
+            ctx.strokeStyle = 'rgba(206, 86, 76, 0.85)';
+            ctx.lineWidth = 3.2;
+            ctx.beginPath(); ctx.moveTo(ea.x, ea.y); ctx.lineTo(eb.x, eb.y); ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+      if (st.blockFlash && now - st.blockFlash.born < st.blockFlash.dur) {
+        const bf = st.blockFlash;
+        const bAlpha = Math.max(0, 1 - (now - bf.born) / bf.dur);
+        ctx.save();
+        ctx.strokeStyle = `rgba(206, 86, 76, ${(0.85 * bAlpha).toFixed(2)})`;
+        ctx.lineWidth = 2.6;
+        if (bf.reason === 'star' && es.stars[bf.blockerId]) {
+          const blk = es.stars[bf.blockerId];
+          ctx.beginPath(); ctx.arc(blk.x, blk.y, 18 + (1 - bAlpha) * 4, 0, Math.PI * 2); ctx.stroke();
+        } else if (bf.reason === 'edge' && bf.blockerEdge) {
+          const ea = es.stars[bf.blockerEdge.a];
+          const eb = es.stars[bf.blockerEdge.b];
+          if (ea && eb) {
+            ctx.lineWidth = 3.6;
+            ctx.beginPath(); ctx.moveTo(ea.x, ea.y); ctx.lineTo(eb.x, eb.y); ctx.stroke();
+          }
+        }
+        ctx.restore();
+      } else if (st.blockFlash) {
+        st.blockFlash = null;
       }
       const cx = Math.min(346, Math.max(14, src.x + 22));
       const cy = Math.min(466, Math.max(14, src.y - 22));
@@ -4142,20 +4645,30 @@ function createWeChatApp(options = {}) {
         // Solo unlit star: low-saturation translucent hollow star mote -> blooms into full chubby star once lit!
         const cObj = modeStarColors[s.id % 4];
         drawSoftUnlitStar(ctx, sx, s.y, 13.5 * starScale, `${cObj.r}, ${cObj.g}, ${cObj.b}`, {
-          isNight: false, selected: false, dim: isDim, now, phase: s.phase || 0
+          isNight: true, selected: false, dim: isDim, now, phase: s.phase || 0
         });
       } else {
-        // Soft paper halo behind lit star so converging pencil lines never crowd the face
-        ctx.save();
-        ctx.fillStyle = isNight ? 'rgba(20, 27, 45, 0.45)' : 'rgba(250, 246, 238, 0.62)';
-        ctx.beginPath();
-        ctx.arc(sx, s.y, 18.5 * starScale, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-        Renderer.drawChubbyStar(ctx, sx, s.y, 16.2 * starScale, {
-          mood, isNight, t: now, phase: s.phase || 0, bounceT,
-          color: sel ? { r: 248, g: 222, b: 132 } : modeStarColors[s.id % 4]
-        });
+        if (isNight) {
+          const cObj = sel ? { r: 248, g: 224, b: 148 } : modeStarColors[s.id % 4];
+          drawCelestialStar(ctx, sx, s.y, 12.2 * starScale, {
+            rgb: `${cObj.r}, ${cObj.g}, ${cObj.b}`,
+            selected: sel,
+            dim: isDim,
+            now,
+            phase: s.phase || 0
+          });
+        } else {
+          ctx.save();
+          ctx.fillStyle = 'rgba(250, 246, 238, 0.62)';
+          ctx.beginPath();
+          ctx.arc(sx, s.y, 18.5 * starScale, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          Renderer.drawChubbyStar(ctx, sx, s.y, 16.2 * starScale, {
+            mood, isNight: false, t: now, phase: s.phase || 0, bounceT,
+            color: sel ? { r: 248, g: 222, b: 132 } : modeStarColors[s.id % 4]
+          });
+        }
       }
       if (isIsolatedFade) ctx.restore();
     }
@@ -4314,7 +4827,7 @@ function createWeChatApp(options = {}) {
     if (isEnded) {
       coachMsg = isCouple ? '星图已温柔绘成' : '本局星图已绘成，正在结算…';
     } else if (isMyTurn && isRollPhase) {
-      coachMsg = st.rollingInFlight ? '正在摇步数…' : '轮到你 · 点击下方摇步数';
+      coachMsg = st.rollingInFlight ? '正在摇步数…' : '轻触星环摇步数，或直接点星开连';
     } else if (isMyTurn && isDrawPhase) {
       coachMsg = st.selectedStar !== null
         ? `再点一颗亮环星星完成连线 · 剩 ${safeSteps} 步`
@@ -4356,29 +4869,63 @@ function createWeChatApp(options = {}) {
 
     if (orbCanTap) {
       ctx.save();
-      const haloRgb = (isVersus || isCouple) ? mySeatCol.rgb : '241, 194, 122';
-      const halo = ctx.createRadialGradient(viewW / 2, orbCy, orbR * 0.6, viewW / 2, orbCy, orbR + 13 + orbPulse * 5);
-      halo.addColorStop(0, `rgba(${haloRgb}, ${(0.24 + orbPulse * 0.16).toFixed(3)})`);
+      const haloRgb = isNight ? mySeatCol.rgb : '241, 194, 122';
+      const halo = ctx.createRadialGradient(viewW / 2, orbCy, orbR * 0.45, viewW / 2, orbCy, orbR + 16 + orbPulse * 6);
+      halo.addColorStop(0, `rgba(${haloRgb}, ${(0.26 + orbPulse * 0.18).toFixed(3)})`);
       halo.addColorStop(1, `rgba(${haloRgb}, 0)`);
       ctx.fillStyle = halo;
-      ctx.beginPath(); ctx.arc(viewW / 2, orbCy, orbR + 13 + orbPulse * 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(viewW / 2, orbCy, orbR + 16 + orbPulse * 6, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
 
     ctx.save();
     ctx.translate(viewW / 2, orbCy);
     ctx.scale(orbBreathScale, orbBreathScale);
-    wxUi.drawWatercolorCircle(ctx, 0, 0, orbR, {
-      mode: visualMode,
-      accentRgb: (isMyTurn && (isVersus || isCouple)) ? mySeatCol.rgb : null,
-      lockedNeutral: !isMyTurn || isEnded,
-      disabled: !orbCanTap,
-      disabledAlpha: isMyTurn && isDrawPhase ? 0.86 : 0.68
-    });
+    if (isNight) {
+      // Organic celestial astrolabe ring fused into the deep starry sky
+      const ringCol = (!isMyTurn || isEnded)
+        ? 'rgba(186, 200, 222, 0.34)'
+        : (orbCanTap ? `rgba(${mySeatCol.rgb}, 0.88)` : `rgba(${mySeatCol.rgb}, 0.58)`);
+      ctx.beginPath();
+      ctx.arc(0, 0, orbR, 0, Math.PI * 2);
+      ctx.fillStyle = orbCanTap ? `rgba(${mySeatCol.rgb}, 0.14)` : 'rgba(16, 28, 46, 0.52)';
+      ctx.fill();
+      ctx.strokeStyle = ringCol;
+      ctx.lineWidth = orbCanTap ? 1.5 : 1.1;
+      ctx.stroke();
+      // Subtle inner celestial hairline ring
+      ctx.beginPath();
+      ctx.arc(0, 0, orbR - 4.5, 0, Math.PI * 2);
+      ctx.strokeStyle = orbCanTap ? `rgba(${mySeatCol.rgb}, 0.36)` : 'rgba(218, 226, 238, 0.16)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      // Glowing miniature star-pips along the top arc when drawing steps
+      if (isDrawPhase && safeSteps > 0 && !isEnded) {
+        const totalPips = Math.max(safeSteps, safeRolled || safeSteps);
+        for (let pi = 0; pi < totalPips; pi++) {
+          const ang = -Math.PI * 0.78 + (totalPips === 1 ? 0.28 * Math.PI : (pi / (totalPips - 1)) * Math.PI * 0.56);
+          const px = Math.cos(ang) * (orbR + 6);
+          const py = Math.sin(ang) * (orbR + 6);
+          const litPip = pi < safeSteps;
+          ctx.beginPath();
+          ctx.arc(px, py, litPip ? 2.4 : 1.6, 0, Math.PI * 2);
+          ctx.fillStyle = litPip ? mySeatCol.hex : 'rgba(218, 226, 238, 0.22)';
+          ctx.fill();
+        }
+      }
+    } else {
+      wxUi.drawWatercolorCircle(ctx, 0, 0, orbR, {
+        mode: visualMode,
+        accentRgb: (isMyTurn && isCouple) ? mySeatCol.rgb : null,
+        lockedNeutral: !isMyTurn || isEnded,
+        disabled: !orbCanTap,
+        disabledAlpha: isMyTurn && isDrawPhase ? 0.86 : 0.68
+      });
+    }
 
     const innerInk = (!isMyTurn || isEnded)
-      ? (isVersus ? 'rgba(232, 236, 244, 0.72)' : 'rgba(84, 76, 68, 0.68)')
-      : (isVersus ? '#FFFFFF' : '#3A3530');
+      ? (isNight ? 'rgba(218, 226, 238, 0.62)' : 'rgba(84, 76, 68, 0.68)')
+      : (isNight ? '#FAF0D7' : '#3A3530');
 
     if (isEnded) {
       wxUi.drawDiePips(ctx, 0, -8, 19, 'done', innerInk);
@@ -4430,6 +4977,76 @@ function createWeChatApp(options = {}) {
       }
     }
   }
+  function drawStarryFolioCard(ctx, x, y, w, h, opts = {}) {
+    const r = opts.radius != null ? opts.radius : 20;
+    const fill = opts.fill || 'rgba(11, 22, 38, 0.86)';
+    const stroke = opts.stroke || 'rgba(232, 184, 109, 0.24)';
+    ctx.save();
+    wxUi.roundRectPath(ctx, x, y + 6, w, h, r);
+    ctx.fillStyle = 'rgba(4, 10, 20, 0.36)';
+    ctx.fill();
+    wxUi.roundRectPath(ctx, x, y, w, h, r);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = opts.lineWidth != null ? opts.lineWidth : 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawStarryActionPill(ctx, x, y, w, h, label, opts = {}) {
+    const variant = opts.variant || 'gold';
+    const disabled = Boolean(opts.disabled);
+    const alpha = disabled ? (opts.disabledAlpha != null ? opts.disabledAlpha : 0.45) : 1;
+    const isRose = variant === 'rose';
+    const isGold = variant === 'gold';
+    const fill = isRose
+      ? 'rgba(228, 132, 139, 0.22)'
+      : (isGold ? 'rgba(232, 184, 109, 0.14)' : 'rgba(180, 204, 232, 0.08)');
+    const stroke = isRose
+      ? 'rgba(228, 132, 139, 0.56)'
+      : (isGold ? 'rgba(232, 184, 109, 0.54)' : 'rgba(180, 204, 232, 0.26)');
+    const textCol = opts.textColor || (isRose ? '#FCEAEF' : (isGold ? '#F6EBCE' : '#D4E0EE'));
+    const r = opts.radius != null ? opts.radius : h / 2;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    wxUi.roundRectPath(ctx, x, y, w, h, r);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = isGold || isRose ? 1.1 : 0.95;
+    ctx.stroke();
+
+    if (opts.starNodes && !disabled) {
+      const nodeCol = isRose ? 'rgba(238, 162, 168, 0.85)' : 'rgba(232, 184, 109, 0.82)';
+      ctx.fillStyle = nodeCol;
+      for (const nx of [x + 18, x + w - 18]) {
+        const ny = y + h / 2;
+        ctx.beginPath();
+        ctx.moveTo(nx, ny - 3.2);
+        ctx.lineTo(nx + 1.1, ny - 1.1);
+        ctx.lineTo(nx + 3.2, ny);
+        ctx.lineTo(nx + 1.1, ny + 1.1);
+        ctx.lineTo(nx, ny + 3.2);
+        ctx.lineTo(nx - 1.1, ny + 1.1);
+        ctx.lineTo(nx - 3.2, ny);
+        ctx.lineTo(nx - 1.1, ny - 1.1);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    if (label) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = textCol;
+      ctx.font = opts.font || wxFont.font(15, 400);
+      ctx.fillText(label, x + w / 2, y + h / 2 + 0.5);
+    }
+    ctx.restore();
+  }
+
   function renderModal(now) {
     if (!st.modal) return;
     const isNight = isNightVisual();
@@ -4460,27 +5077,41 @@ function createWeChatApp(options = {}) {
 
     if (st.modal === 'pause') {
       const pW = Math.min(300, viewW - 56);
-      const pH = 264;
+      const pH = 296;
       const px = Math.round((viewW - pW) / 2);
       const py = Math.round((viewH - pH) / 2);
-      wxUi.drawCard(ctx, px, py, pW, pH, { isNight: false, radius: 24, fill: '#FAF9F6' });
+      drawStarryFolioCard(ctx, px, py, pW, pH, { radius: 24, fill: 'rgba(11, 22, 38, 0.84)', stroke: 'rgba(232, 184, 109, 0.24)' });
+
       ctx.save();
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#2E2A26';
-      ctx.font = wxFont.font(20, 500);
+      ctx.fillStyle = '#F2E7CF';
+      ctx.font = wxFont.font(20, 400, 'serif');
       ctx.fillText('暂停观星', viewW / 2, py + 44);
+      // Hairline celestial divider
+      ctx.strokeStyle = 'rgba(232, 184, 109, 0.22)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(px + 42, py + 68);
+      ctx.lineTo(viewW / 2 - 10, py + 68);
+      ctx.moveTo(viewW / 2 + 10, py + 68);
+      ctx.lineTo(px + pW - 42, py + 68);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(232, 184, 109, 0.72)';
+      ctx.beginPath();
+      ctx.arc(viewW / 2, py + 68, 2, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
 
-      const btnW = pW - 64, btnX = px + 32;
-      wxUi.drawWatercolorBrushPill(ctx, btnX, py + 82, btnW, 44, '继续观星', {
-        palette: 'apricot', textColor: '#2E2A26', font: wxFont.font(15.5, 400), seed: 11
+      const btnW = pW - 68, btnX = px + 34;
+      drawStarryActionPill(ctx, btnX, py + 96, btnW, 44, '继续观星', {
+        variant: 'gold', starNodes: true, font: wxFont.font(15, 400)
       });
-      hits.addRect('pause_resume', btnX, py + 82, btnW, 44, () => { audio.select(); st.modal = null; }, 11);
+      hits.addRect('pause_resume', btnX, py + 96, btnW, 44, () => { audio.select(); st.modal = null; }, 11);
 
-      wxUi.drawWatercolorBrushPill(ctx, btnX, py + 138, btnW, 42, '重新开局', {
-        palette: 'cream', textColor: '#4A433C', font: wxFont.font(14.5, 400), seed: 19
+      drawStarryActionPill(ctx, btnX, py + 158, btnW, 42, '重新开局', {
+        variant: 'moon', font: wxFont.font(14.5, 400)
       });
-      hits.addRect('pause_restart', btnX, py + 138, btnW, 42, () => {
+      hits.addRect('pause_restart', btnX, py + 158, btnW, 42, () => {
         audio.select(); st.modal = null;
         if (st.mode === 'streak') startStreakMatch({ restart: true });
         else if (st.mode === 'room') roomSocket.rematch(st.roomPresetKey, st.roomKind);
@@ -4488,11 +5119,11 @@ function createWeChatApp(options = {}) {
 
       ctx.save();
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#8A8279';
-      ctx.font = wxFont.font(14, 400);
-      ctx.fillText('返回首页', viewW / 2, py + 216);
+      ctx.fillStyle = 'rgba(218, 226, 238, 0.60)';
+      ctx.font = wxFont.font(13.5, 300);
+      ctx.fillText('返回首页', viewW / 2, py + 242);
       ctx.restore();
-      hits.addRect('pause_home', btnX, py + 196, btnW, 40, () => {
+      hits.addRect('pause_home', btnX, py + 222, btnW, 40, () => {
         audio.select(); clearAllTimers();
         if (st.mode === 'room') { exitRoomModal(); }
         st.modal = null; st.screen = 'home'; refreshProfile();
@@ -4597,7 +5228,7 @@ function createWeChatApp(options = {}) {
       const isCoupleRes = info.mode === 'couple' || isCoupleMatch();
       const isVersusRes = Boolean(info.isVersus || (info.mode === 'room' && !isCoupleRes));
       const resMode = isCoupleRes ? 'couple' : (isVersusRes ? 'versus' : 'solo');
-      const resNight = isVersusRes;
+      const resNight = !isCoupleRes;
       const openedDt = st.resultOpenedAt ? Math.max(0, now - st.resultOpenedAt) : 500;
       const slideT = Math.min(1, openedDt / 300);
       const slideEase = 1 - Math.pow(1 - slideT, 3);
@@ -4621,18 +5252,28 @@ function createWeChatApp(options = {}) {
       ctx.save();
       ctx.globalAlpha = Math.max(0.12, slideEase);
 
-      // Crisp postcard paper with soft diffused gallery shadow + 1px warm-cream inner frame + faint star postmark
+      // Starry celestial folio card (translucent Prussian blue + matte-gold hairline for night; warm cream for couple)
       ctx.save();
-      ctx.fillStyle = resNight ? 'rgba(0, 0, 0, 0.34)' : 'rgba(92, 82, 70, 0.12)';
-      ctx.fillRect(postX + 2, postY + 10, postW, postH);
-      ctx.fillStyle = resNight ? 'rgba(0, 0, 0, 0.16)' : 'rgba(92, 82, 70, 0.06)';
-      ctx.fillRect(postX, postY + 4, postW, postH);
-      ctx.fillStyle = '#FAF9F6';
-      ctx.fillRect(postX, postY, postW, postH);
-      // 1px delicate warm-cream inner frame
-      ctx.strokeStyle = 'rgba(196, 182, 162, 0.44)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(postX + 10.5, postY + 10.5, postW - 21, postH - 21);
+      if (resNight) {
+        wxUi.roundRectPath(ctx, postX, postY, postW, postH, 22);
+        ctx.fillStyle = 'rgba(13, 24, 41, 0.84)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 198, 128, 0.36)';
+        ctx.lineWidth = 1.0;
+        ctx.stroke();
+        wxUi.roundRectPath(ctx, postX + 9.5, postY + 9.5, postW - 19, postH - 19, 15);
+        ctx.strokeStyle = 'rgba(232, 198, 128, 0.16)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(92, 82, 70, 0.12)';
+        ctx.fillRect(postX + 2, postY + 10, postW, postH);
+        ctx.fillStyle = '#FAF9F6';
+        ctx.fillRect(postX, postY, postW, postH);
+        ctx.strokeStyle = 'rgba(196, 182, 162, 0.44)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(postX + 10.5, postY + 10.5, postW - 21, postH - 21);
+      }
       // Faint watercolor star postmark in top-right corner
       ctx.globalAlpha = Math.max(0.08, slideEase * 0.42);
       wxUi.drawPostmark(ctx, postX + postW - 38, postY + 34, 17, '星绘', {
@@ -4664,7 +5305,7 @@ function createWeChatApp(options = {}) {
         for (const t of art.triangles || []) {
           const A = art.stars[t.a], B = art.stars[t.b], C = art.stars[t.c];
           if (!A || !B || !C) continue;
-          Renderer.drawWatercolorTriangle(ctx, A, B, C, Renderer.getSeatColorForMode(t.owner || 1, isCoupleRes ? 'couple' : 'solo').rgb, 1, false, (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53, washImg);
+          Renderer.drawWatercolorTriangle(ctx, A, B, C, Renderer.getSeatColorForMode(t.owner || 1, isCoupleRes ? 'couple' : 'solo').rgb, 1, resNight, (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53, washImg);
         }
         for (const e of art.edges || []) {
           const A = art.stars[e.a], B = art.stars[e.b];
@@ -4676,10 +5317,19 @@ function createWeChatApp(options = {}) {
           const isConn = connected.size === 0 || connected.has(s.id);
           ctx.save();
           if (!isConn) ctx.globalAlpha = 0.16;
-          Renderer.drawChubbyStar(ctx, s.x, s.y, isConn ? 14 : 9, {
-            mood: 'idle', isNight: false, t: now, phase: s.phase || 0,
-            color: s.id % 3 === 0 ? { r: 244, g: 204, b: 112 } : (s.id % 3 === 1 ? { r: 238, g: 152, b: 132 } : { r: 164, g: 196, b: 176 })
-          });
+          if (typeof Renderer.drawCelestialStar === 'function') {
+            Renderer.drawCelestialStar(ctx, s.x, s.y, isConn ? 8.5 : 5.5, {
+              glowRgb: s.id % 2 === 0 ? '232, 184, 109' : '127, 176, 214',
+              coreHex: '#FFF6E0',
+              phase: s.phase || 0,
+              t: now
+            });
+          } else {
+            Renderer.drawChubbyStar(ctx, s.x, s.y, isConn ? 14 : 9, {
+              mood: 'idle', isNight: resNight, t: now, phase: s.phase || 0,
+              color: { r: 232, g: 184, b: 109 }
+            });
+          }
           ctx.restore();
         }
         ctx.restore();
@@ -4689,50 +5339,69 @@ function createWeChatApp(options = {}) {
       const titleY = artY + artH + 34;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#2E2A26';
-      ctx.font = wxFont.font(19, 400);
+      ctx.fillStyle = resNight ? '#FAF0D7' : '#2E2A26';
+      ctx.font = wxFont.font(19, 500);
       const mainTitle = isCoupleRes
         ? `${(info.coupleNames && info.coupleNames[0]) || '我'} & ${(info.coupleNames && info.coupleNames[1]) || 'TA'} · 《${info.coupleConstellationName || '心动'}》`
-        : isVersusRes
-          ? `${info.won ? '胜局' : (info.isDraw ? '平局' : '惜败')} · ${info.myScore != null ? info.myScore : 0} : ${info.oppScore != null ? info.oppScore : 0}`
-          : (info.constellationTitle || 'NO.1210 · 折纸船座');
+        : `${info.won ? '胜局' : (info.isDraw ? '平局' : '惜败')} · ${info.myScore != null ? info.myScore : 0} : ${info.oppScore != null ? info.oppScore : 0}`;
       ctx.fillText(mainTitle, viewW / 2, titleY);
 
-      ctx.fillStyle = '#5C564F';
+      ctx.fillStyle = resNight ? 'rgba(218, 226, 238, 0.80)' : '#5C564F';
       ctx.font = wxFont.font(13.5, 400);
       const subLine = isCoupleRes
         ? `今夜星光共鸣 ${info.resonanceCount != null ? info.resonanceCount : (st.coupleResonanceCount || 0)} 次`
-        : (info.starWhisper || info.highlightText || '这步双响真漂亮');
+        : (info.starWhisper || info.highlightText || '星轨已落定');
       if (typeof wxFlavor.drawSpacedText === 'function') {
-        wxFlavor.drawSpacedText(ctx, subLine, viewW / 2, titleY + 28, 1.0);
+        wxFlavor.drawSpacedText(ctx, subLine, viewW / 2, titleY + 28, 0.8);
       } else {
         ctx.fillText(subLine, viewW / 2, titleY + 28);
       }
-      // Stage 3: 1-3 star rating on solo result postcard
-      if (!isCoupleRes && !isVersusRes && info.starRating > 0) {
-        const starStr = '★'.repeat(Math.min(3, info.starRating)) + '☆'.repeat(Math.max(0, 3 - info.starRating));
-        ctx.fillStyle = '#D99B48';
-        ctx.font = wxFont.font(13, 500);
-        ctx.fillText(starStr, viewW / 2, titleY + 50);
+      // Reward & progression readout (stardust + cumulative wins)
+      if (!isCoupleRes && !isVersusRes) {
+        const dustAdd = Math.max(1, Number(info.earnedStardust || 0));
+        const stagePts = Number(info.stageScore || 0);
+        const totalW = Math.max(st.consecutiveWins || 0, savedProgress.totalWins || 0);
+        const rewardLine = stagePts > 0
+          ? `本局 +${stagePts} 分 · +${dustAdd} 星尘 · 累计 ${totalW} 胜`
+          : `获得 +${dustAdd} 星尘 · 累计 ${totalW} 胜`;
+        ctx.fillStyle = '#E8C57B';
+        ctx.font = wxFont.font(12.5, 500);
+        ctx.fillText(rewardLine, viewW / 2, titleY + 52);
       }
 
-      ctx.fillStyle = '#8A8279';
+      ctx.fillStyle = resNight ? 'rgba(186, 200, 222, 0.56)' : '#8A8279';
       ctx.font = wxFont.font(11.5, 400);
       const d = new Date();
       const defaultPlaque = `${d.getFullYear()} · ${String(d.getMonth() + 1).padStart(2, '0')} · ${String(d.getDate()).padStart(2, '0')}  晴夜手绘`;
-      ctx.fillText(info.galleryPlaque || defaultPlaque, viewW / 2, postY + postH - 34);
+      ctx.fillText(info.galleryPlaque || defaultPlaque, viewW / 2, postY + postH - 28);
 
-      // Primary watercolor brushstroke capsule: 「再来一局」 (in-place rematch!)
-      const btnW = Math.min(204, viewW - 110);
+      // Single harmonious gilded hairline CTA: 「下一盘新星图」
+      const btnW = Math.min(208, viewW - 110);
       const btnH = 46;
       const btnX = Math.round((viewW - btnW) / 2);
-      const btnY = postY + postH + 32;
-      wxUi.drawWatercolorBrushPill(ctx, btnX, btnY, btnW, btnH, '再来一局', {
-        palette: isCoupleRes ? 'rose' : 'apricot',
-        textColor: '#2E2A26',
-        font: wxFont.font(17, 400),
-        seed: 23
-      });
+      const btnY = postY + postH + 28;
+      if (resNight) {
+        ctx.save();
+        wxUi.roundRectPath(ctx, btnX, btnY, btnW, btnH, btnH / 2);
+        ctx.fillStyle = 'rgba(232, 184, 109, 0.28)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 198, 128, 0.82)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#FAF0D7';
+        ctx.font = wxFont.font(16, 500);
+        ctx.fillText('下一盘新星图', btnX + btnW / 2, btnY + btnH / 2 + 0.5);
+        ctx.restore();
+      } else {
+        wxUi.drawWatercolorBrushPill(ctx, btnX, btnY, btnW, btnH, '下一盘新星图', {
+          palette: 'rose',
+          textColor: '#2E2A26',
+          font: wxFont.font(16, 400),
+          seed: 23
+        });
+      }
       hits.addRect('res_next', btnX, btnY, btnW, btnH, () => {
         audio.select();
         st.modal = null;
@@ -4775,8 +5444,20 @@ function createWeChatApp(options = {}) {
         if (typeof saveCouplePosterToAlbum === 'function' && isCoupleRes) {
           saveCouplePosterToAlbum(info);
         } else {
-          trackEvent('share_click', { mode: st.mode });
-          wxShare.shareChallenge();
+          const art = info.artSnapshot || (st.engineState ? {
+            stars: (st.engineState.stars || []).map((s) => ({ id: s.id, x: s.x, y: s.y, gold: Boolean(s.gold), pulsar: Boolean(s.pulsar) })),
+            edges: (st.engineState.edges || []).map((e) => ({ a: e.a, b: e.b, owner: e.owner })),
+            triangles: (st.engineState.triangles || []).map((t) => ({ a: t.a, b: t.b, c: t.c, owner: t.owner, points: t.points }))
+          } : { stars: [], edges: [], triangles: [] });
+          saveCollectionPosterToAlbum({
+            kind: 'journal',
+            entry: {
+              title: info.constellationTitle || info.title || '观星明信片',
+              plaque: info.galleryPlaque || formatCoupleDatePlaque(new Date()),
+              mode: st.mode || 'streak',
+              artSnapshot: art
+            }
+          });
         }
       }, 11);
 
@@ -4786,49 +5467,55 @@ function createWeChatApp(options = {}) {
     if (st.modal === 'leaderboard') {
       const topPad = Math.max(safeTop + 26, 48);
       const botPad = Math.max(safeBottom + 32, 42);
-      const inkMain = '#2E2A26';
-      const inkMuted = '#7E756B';
+      const inkMain = '#F2E7CF';
+      const inkMuted = 'rgba(218, 226, 238, 0.64)';
 
-      // Header: Left bare '<' back arrow, Center '星光榜' + hand-drawn crown (v3-07)
-      drawAssetIcon('iconBack', 28, topPad + 16, 22, { isNight: false, color: inkMain });
+      // Header: Left bare '<' back arrow, Center '星光榜' + monochrome crown
+      drawAssetIcon('iconBack', 28, topPad + 16, 22, { isNight: true, color: '#E8D5A8' });
       hits.addCircle('lb_close', 28, topPad + 16, 26, () => { audio.select(); st.modal = null; }, 11);
 
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = inkMain;
-      ctx.font = wxFont.font(26, 400);
-      ctx.fillText('星光榜', viewW / 2 - 14, topPad + 16);
-      drawAssetIcon('iconRank', viewW / 2 + 44, topPad + 14, 26, { isNight: false, color: inkMain });
+      ctx.font = wxFont.font(23, 400, 'serif');
+      ctx.fillText('星光榜', viewW / 2 - 12, topPad + 16);
+      drawAssetIcon('iconRank', viewW / 2 + 42, topPad + 14, 22, { isNight: true, color: '#E8B86D' });
       ctx.restore();
 
-      // Subtle minimal tab strip (今夜榜 / 银河周榜 / 好友榜)
+      // Frameless celestial tab strip with gold underline filament
       const lbTabs = [
         { k: 'daily', l: '今夜榜' },
         { k: 'weekly', l: '银河周榜' },
         { k: 'friends', l: '好友榜' }
       ];
-      const tabY = topPad + 54;
-      const tabW = 74;
+      const tabY = topPad + 62;
+      const tabW = 82;
       const tabGap = 10;
       const tabStartX = Math.round((viewW - (tabW * 3 + tabGap * 2)) / 2);
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       lbTabs.forEach((tb, idx) => {
         const bx = tabStartX + idx * (tabW + tabGap);
+        const midX = bx + tabW / 2;
         const active = st.lbType === tb.k;
-        wxUi.drawPill(ctx, bx, tabY, tabW, 28, tb.l, {
-          isNight: false,
-          radius: 14,
-          fill: active ? 'rgba(245, 201, 142, 0.45)' : 'transparent',
-          textColor: active ? inkMain : inkMuted,
-          font: wxFont.font(12.5, active ? 500 : 400)
-        });
-        hits.addRect(`lb_tab_${tb.k}`, bx, tabY - 4, tabW, 36, () => { audio.select(); openLeaderboardModal(tb.k); }, 11);
+        ctx.fillStyle = active ? '#F5EAD4' : inkMuted;
+        ctx.font = wxFont.font(13.5, active ? 500 : 300);
+        ctx.fillText(tb.l, midX, tabY + 12);
+        if (active) {
+          wxUi.roundRectPath(ctx, midX - 14, tabY + 25, 28, 1.8, 0.9);
+          ctx.fillStyle = '#E8B86D';
+          ctx.fill();
+        }
+        hits.addRect(`lb_tab_${tb.k}`, bx, tabY - 4, tabW, 38, () => { audio.select(); openLeaderboardModal(tb.k); }, 11);
       });
+      ctx.restore();
 
-      const listTop = tabY + 46;
-      const rowW = Math.min(316, viewW - 52);
+      const listTop = tabY + 54;
+      const rowW = Math.min(316, viewW - 56);
       const rowX = Math.round((viewW - rowW) / 2);
-      const rowH = 50;
+      const rowH = 52;
       const rowGap = 14;
       const listH = Math.max(240, viewH - listTop - botPad - 82);
 
@@ -4841,7 +5528,7 @@ function createWeChatApp(options = {}) {
             if (openCtx.canvas.width !== targetW || openCtx.canvas.height !== targetH) {
               openCtx.canvas.width = targetW;
               openCtx.canvas.height = targetH;
-              openCtx.postMessage({ type: 'render', width: rowW, height: listH, isNight: false });
+              openCtx.postMessage({ type: 'render_friend_rank', width: rowW, height: listH, dpr, isNight: true });
             }
             ctx.drawImage(openCtx.canvas, rowX, listTop, rowW, listH);
           }
@@ -4849,85 +5536,85 @@ function createWeChatApp(options = {}) {
       } else {
         const rows = (st.lbData && Array.isArray(st.lbData.top)) ? st.lbData.top : [];
         if (!rows.length) {
-          const emptyCy = listTop + Math.min(132, listH * 0.42);
-          drawTelescopeEmptyIllustration(ctx, viewW / 2, emptyCy - 24, now);
+          const emptyCy = listTop + Math.min(136, listH * 0.42);
+          if (typeof Renderer.drawCelestialStar === 'function') {
+            Renderer.drawCelestialStar(ctx, viewW / 2, emptyCy - 24, 16, { glowRgb: '232, 184, 109', coreHex: '#FFF6E0', phase: 0.4, t: now });
+          } else {
+            drawTelescopeEmptyIllustration(ctx, viewW / 2, emptyCy - 24, now);
+          }
           ctx.save();
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = inkMuted;
-          ctx.font = wxFont.font(13.5, 400);
-          ctx.fillText(st.lbType === 'friends' ? '还没有好友上榜，邀请 TA 一起观星吧' : '今夜榜单虚位以待，去点亮第一颗星吧', viewW / 2, emptyCy + 34);
+          ctx.font = wxFont.font(13.5, 300);
+          ctx.fillText(st.lbType === 'friends' ? '还没有好友上榜，邀请 TA 一起观星吧' : '今夜榜单虚位以待，去点亮第一颗星吧', viewW / 2, emptyCy + 28);
           ctx.restore();
 
-          const goW = 166;
-          const goH = 38;
+          const goW = 176;
+          const goH = 42;
           const goX = Math.round((viewW - goW) / 2);
-          const goY = emptyCy + 56;
-          wxUi.drawWatercolorBrushPill(ctx, goX, goY, goW, goH, '去点亮第一颗星', {
-            palette: 'apricot',
-            textColor: '#3A3026',
-            font: wxFont.font(13.5, 500),
-            seed: 53
+          const goY = emptyCy + 54;
+          drawStarryActionPill(ctx, goX, goY, goW, goH, '去点亮第一颗星', {
+            variant: 'gold', starNodes: true, font: wxFont.font(14, 400)
           });
-          hits.addRect('lb_go_play', goX - 4, goY - 3, goW + 8, 44, () => {
+          hits.addRect('lb_go_play', goX - 4, goY - 3, goW + 8, 48, () => {
             audio.select();
             st.modal = null;
             startStreakMatch({ restart: false });
           }, 11);
         } else {
-          const medalColors = [
-            { r: 244, g: 204, b: 98 },
-            { r: 202, g: 208, b: 214 },
-            { r: 238, g: 158, b: 136 }
-          ];
+          const medalGlows = ['232, 184, 109', '186, 208, 232', '214, 152, 128'];
           const maxRows = Math.min(6, Math.floor((listH + rowGap) / (rowH + rowGap)));
           rows.slice(0, Math.max(5, maxRows)).forEach((r, idx) => {
             const ry = listTop + idx * (rowH + rowGap);
-            wxUi.drawWatercolorBrushPill(ctx, rowX, ry, rowW, rowH, '', {
-              palette: 'cream',
-              seed: 31 + idx * 7
+            const isSelf = r.userId === st.userId;
+            drawStarryFolioCard(ctx, rowX, ry, rowW, rowH, {
+              radius: 16,
+              fill: isSelf ? 'rgba(232, 184, 109, 0.13)' : 'rgba(13, 26, 44, 0.48)',
+              stroke: isSelf ? 'rgba(232, 184, 109, 0.42)' : 'rgba(180, 204, 232, 0.13)'
             });
             ctx.save();
             ctx.textBaseline = 'middle';
             ctx.textAlign = 'left';
-            ctx.fillStyle = inkMain;
-            ctx.font = wxFont.font(17, 400);
+            ctx.fillStyle = idx < 3 ? '#E8B86D' : inkMuted;
+            ctx.font = wxFont.font(16, 400);
             ctx.fillText(String(r.rank || (idx + 1)), rowX + 20, ry + rowH / 2 + 0.5);
 
-            if (idx < 3) {
-              Renderer.drawChubbyStar(ctx, rowX + 50, ry + rowH / 2, 10, {
-                mood: 'idle', isNight: false, t: now, phase: idx, color: medalColors[idx]
+            if (idx < 3 && typeof Renderer.drawCelestialStar === 'function') {
+              Renderer.drawCelestialStar(ctx, rowX + 50, ry + rowH / 2, 7.5, {
+                glowRgb: medalGlows[idx], coreHex: '#FFF6E0', phase: idx * 1.1, t: now
               });
             }
 
-            ctx.fillStyle = r.userId === st.userId ? '#A86234' : inkMain;
-            ctx.font = wxFont.font(16.5, 400);
+            ctx.fillStyle = isSelf ? '#F6D395' : inkMain;
+            ctx.font = wxFont.font(15.5, 400);
             ctx.fillText(String(r.nickname || '星旅人').slice(0, 10), rowX + 74, ry + rowH / 2 + 0.5);
 
             ctx.textAlign = 'right';
-            ctx.fillStyle = inkMain;
-            ctx.font = wxFont.font(17, 400);
+            ctx.fillStyle = isSelf ? '#F6D395' : '#D8E3F0';
+            ctx.font = wxFont.font(16, 400);
             ctx.fillText(String(r.score || 0), rowX + rowW - 20, ry + rowH / 2 + 0.5);
             ctx.restore();
           });
         }
       }
 
-      // Bottom sticky warm apricot watercolor pill: 我的排名 · 第 X 名 · Y 分 (v3-07)
+      // Bottom sticky translucent starry-gold bar
       const me = (st.lbData && st.lbData.me) || { rank: -1, bestScore: 0 };
+      const needWxNickLb = !isValidWeChatNickname(st.nickname) && !st.wxAuthDeclined;
       const myRankLabel = st.lbType === 'friends'
         ? '邀请好友同榜比拼'
-        : (me.rank > 0 ? `我的排名 · 第 ${me.rank} 名 · ${me.bestScore} 分` : `观星昵称 · ${st.nickname}（点此修改）`);
-      const footW = Math.min(290, viewW - 64);
+        : (needWxNickLb
+          ? '点此同步微信昵称 · 登上星光榜'
+          : (me.rank > 0 ? `我的排名 · 第 ${me.rank} 名 · ${me.bestScore} 分` : `观星昵称 · ${st.nickname}（点此修改）`));
+      const footW = Math.min(296, viewW - 56);
       const footH = 46;
       const footX = Math.round((viewW - footW) / 2);
       const footY = viewH - botPad - footH;
 
-      wxUi.drawWatercolorBrushPill(ctx, footX, footY, footW, footH, myRankLabel, {
-        palette: 'apricot',
-        textColor: '#2E2A26',
-        font: wxFont.font(15, 400),
-        seed: 47
+      drawStarryActionPill(ctx, footX, footY, footW, footH, myRankLabel, {
+        variant: 'gold',
+        font: wxFont.font(14.5, 400)
       });
       if (st.lbType === 'friends') {
         hits.addRect('lb_share', footX, footY, footW, footH, () => {
@@ -4946,24 +5633,24 @@ function createWeChatApp(options = {}) {
     if (st.modal === 'collection') {
       const topPad = Math.max(safeTop + 26, 48);
       const botPad = Math.max(safeBottom + 28, 36);
-      const inkMain = '#2E2A26';
-      const inkMuted = '#7E756B';
+      const inkMain = '#F2E7CF';
+      const inkMuted = 'rgba(218, 226, 238, 0.64)';
       const activeTab = st.colTab === 'journal' ? 'journal' : 'gallery';
 
       // Header: Left bare '<', Center '观星手账'
-      drawAssetIcon('iconBack', 28, topPad + 16, 22, { isNight: false, color: inkMain });
+      drawAssetIcon('iconBack', 28, topPad + 16, 22, { isNight: true, color: '#E8D5A8' });
       hits.addCircle('col_close', 28, topPad + 16, 26, () => { audio.select(); st.modal = null; }, 11);
 
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = inkMain;
-      ctx.font = wxFont.font(24, 400);
+      ctx.font = wxFont.font(23, 400, 'serif');
       ctx.fillText('观星手账', viewW / 2, topPad + 14);
       ctx.restore();
 
       // Top lightweight borderless dual-tab strip: 「星空画集」 / 「我的手账」
-      const tabY = topPad + 52;
+      const tabY = topPad + 60;
       const tabOffset = 58;
       const tabs = [
         { id: 'gallery', label: '星空画集', x: viewW / 2 - tabOffset },
@@ -4974,12 +5661,12 @@ function createWeChatApp(options = {}) {
       ctx.textBaseline = 'middle';
       for (const tb of tabs) {
         const isAct = activeTab === tb.id;
-        ctx.fillStyle = isAct ? inkMain : inkMuted;
-        ctx.font = wxFont.font(14.5, isAct ? 500 : 400);
+        ctx.fillStyle = isAct ? '#F5EAD4' : inkMuted;
+        ctx.font = wxFont.font(14.5, isAct ? 500 : 300);
         ctx.fillText(tb.label, tb.x, tabY);
         if (isAct) {
-          wxUi.roundRectPath(ctx, tb.x - 14, tabY + 13, 28, 2.2, 1.1);
-          ctx.fillStyle = '#B89364';
+          wxUi.roundRectPath(ctx, tb.x - 14, tabY + 13, 28, 1.8, 0.9);
+          ctx.fillStyle = '#E8B86D';
           ctx.fill();
         }
         hits.addRect(`col_tab_${tb.id}`, tb.x - 44, tabY - 18, 88, 36, () => {
@@ -4991,39 +5678,91 @@ function createWeChatApp(options = {}) {
       }
       ctx.restore();
 
-      // Shared center postcard frame geometry
-      const cardShowW = Math.min(276, viewW - 92);
-      const cardShowH = Math.min(254, Math.max(206, Math.round(viewH * 0.305)));
+      // Shared grand museum celestial folio frame geometry (fills center golden zone)
+      const colPriH = 46;
+      const colPriY = viewH - botPad - colPriH - 42;
+      const cardShowW = Math.min(346, viewW - 40);
+      const availCardH = colPriY - tabY - 68;
+      const cardShowH = Math.min(432, Math.max(296, availCardH));
       const cardShowX = Math.round((viewW - cardShowW) / 2);
-      const cardShowY = Math.max(tabY + 34, Math.round(viewH * 0.44 - cardShowH / 2));
+      const cardShowY = Math.round(tabY + 24 + Math.max(0, (availCardH - cardShowH) / 2));
 
       const drawPostcardBase = () => {
         ctx.save();
-        ctx.fillStyle = 'rgba(92, 82, 70, 0.12)';
-        ctx.fillRect(cardShowX + 2, cardShowY + 10, cardShowW, cardShowH);
-        ctx.fillStyle = 'rgba(92, 82, 70, 0.05)';
-        ctx.fillRect(cardShowX, cardShowY + 4, cardShowW, cardShowH);
-        ctx.fillStyle = '#FAF9F6';
-        ctx.fillRect(cardShowX, cardShowY, cardShowW, cardShowH);
+        // Ambient floating depth shadow
+        ctx.shadowColor = 'rgba(2, 6, 16, 0.58)';
+        ctx.shadowBlur = 28;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 12;
+        const bgGrad = ctx.createLinearGradient(cardShowX, cardShowY, cardShowX, cardShowY + cardShowH);
+        bgGrad.addColorStop(0, 'rgba(14, 27, 48, 0.88)');
+        bgGrad.addColorStop(1, 'rgba(8, 16, 30, 0.94)');
+        wxUi.roundRectPath(ctx, cardShowX, cardShowY, cardShowW, cardShowH, 18);
+        ctx.fillStyle = bgGrad;
+        ctx.fill();
+        ctx.restore();
+
+        // Outer champagne-gold architectural hairline
+        ctx.save();
+        wxUi.roundRectPath(ctx, cardShowX, cardShowY, cardShowW, cardShowH, 18);
+        ctx.strokeStyle = 'rgba(232, 184, 109, 0.36)';
+        ctx.lineWidth = 1.05;
+        ctx.stroke();
+
+        // Inner recessed museum mat hairline
+        wxUi.roundRectPath(ctx, cardShowX + 5.5, cardShowY + 5.5, cardShowW - 11, cardShowH - 11, 13.5);
+        ctx.strokeStyle = 'rgba(232, 213, 168, 0.13)';
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+
+        // Four delicate celestial corner filigree brackets
+        const m = 11;
+        const arm = 10;
+        const corners = [
+          [cardShowX + m, cardShowY + m, 1, 1],
+          [cardShowX + cardShowW - m, cardShowY + m, -1, 1],
+          [cardShowX + m, cardShowY + cardShowH - m, 1, -1],
+          [cardShowX + cardShowW - m, cardShowY + cardShowH - m, -1, -1]
+        ];
+        ctx.strokeStyle = 'rgba(232, 184, 109, 0.56)';
+        ctx.lineWidth = 1.1;
+        ctx.lineCap = 'round';
+        for (const [cx, cy, dx, dy] of corners) {
+          ctx.beginPath();
+          ctx.moveTo(cx + dx * arm, cy);
+          ctx.lineTo(cx, cy);
+          ctx.lineTo(cx, cy + dy * arm);
+          ctx.stroke();
+        }
         ctx.restore();
       };
 
-      const arrowY = cardShowY + cardShowH / 2;
+      const artRegionH = cardShowH - 112;
+      const arrowY = cardShowY + 12 + Math.round(artRegionH / 2);
       const drawChevron = (ax, dir) => {
         ctx.save();
-        ctx.strokeStyle = '#9C948A';
-        ctx.lineWidth = 1.6;
+        // Translucent frosted midnight-gold circular gallery button
+        ctx.beginPath();
+        ctx.arc(ax, arrowY, 15, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(8, 16, 30, 0.56)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 213, 168, 0.32)';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(246, 232, 200, 0.88)';
+        ctx.lineWidth = 1.5;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         ctx.beginPath();
-        ctx.moveTo(ax - dir * 4, arrowY - 8);
-        ctx.lineTo(ax + dir * 4, arrowY);
-        ctx.lineTo(ax - dir * 4, arrowY + 8);
+        ctx.moveTo(ax - dir * 2.5, arrowY - 5.5);
+        ctx.lineTo(ax + dir * 3, arrowY);
+        ctx.lineTo(ax - dir * 2.5, arrowY + 5.5);
         ctx.stroke();
         ctx.restore();
       };
-      const leftAx = Math.max(22, cardShowX - 24);
-      const rightAx = Math.min(viewW - 22, cardShowX + cardShowW + 24);
+      const leftAx = cardShowX + 24;
+      const rightAx = cardShowX + cardShowW - 24;
 
       if (activeTab === 'journal') {
         const entries = Array.isArray(st.journalEntries) ? st.journalEntries : [];
@@ -5031,26 +5770,23 @@ function createWeChatApp(options = {}) {
 
         if (entries.length === 0) {
           ctx.save();
-          wxUi.drawDashedStar(ctx, viewW / 2, cardShowY + cardShowH * 0.40, 26, false, '');
+          wxUi.drawDashedStar(ctx, viewW / 2, cardShowY + cardShowH * 0.40, 26, true, '');
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = inkMain;
           ctx.font = wxFont.font(15, 400);
           ctx.fillText('还没有夹进手账的星图', viewW / 2, cardShowY + cardShowH * 0.66);
           ctx.fillStyle = inkMuted;
-          ctx.font = wxFont.font(12, 400);
+          ctx.font = wxFont.font(12, 300);
           ctx.fillText('对局结算时点「夹进手账」即可收藏', viewW / 2, cardShowY + cardShowH * 0.80);
           ctx.restore();
 
-          const goW = Math.min(206, viewW - 110);
+          const goW = Math.min(208, viewW - 108);
           const goH = 46;
           const goX = Math.round((viewW - goW) / 2);
           const goY = viewH - botPad - goH - 18;
-          wxUi.drawWatercolorBrushPill(ctx, goX, goY, goW, goH, '去星空画集逛逛', {
-            palette: 'apricot',
-            textColor: '#2E2A26',
-            font: wxFont.font(15.5, 400),
-            seed: 53
+          drawStarryActionPill(ctx, goX, goY, goW, goH, '去星空画集逛逛', {
+            variant: 'gold', starNodes: true, font: wxFont.font(15, 400)
           });
           hits.addRect('col_go_gallery', goX, goY, goW, goH, () => {
             audio.select();
@@ -5061,11 +5797,12 @@ function createWeChatApp(options = {}) {
 
         const jIdx = ((st.journalIdx || 0) % entries.length + entries.length) % entries.length;
         const entry = entries[jIdx];
-        const artBox = { x: cardShowX + 18, y: cardShowY + 16, w: cardShowW - 36, h: cardShowH - 76 };
+        const artBox = { x: cardShowX + 12, y: cardShowY + 12, w: cardShowW - 24, h: cardShowH - 96 };
 
         ctx.save();
-        ctx.fillStyle = '#F6F2E9';
-        ctx.fillRect(artBox.x, artBox.y, artBox.w, artBox.h);
+        wxUi.roundRectPath(ctx, artBox.x, artBox.y, artBox.w, artBox.h, 10);
+        ctx.fillStyle = '#0D192B';
+        ctx.fill();
         const art = entry.artSnapshot || { stars: [], edges: [], triangles: [] };
         if (art.stars && art.stars.length > 0) {
           const vpJ = Engine.computeViewportTransform(artBox.w, artBox.h);
@@ -5080,28 +5817,28 @@ function createWeChatApp(options = {}) {
             const A = art.stars[t.a], B = art.stars[t.b], C = art.stars[t.c];
             if (!A || !B || !C) continue;
             const colRgb = Renderer.getSeatColorForMode(t.owner || 1, entry.mode === 'couple' ? 'couple' : 'solo').rgb;
-            Renderer.drawWatercolorTriangle(ctx, A, B, C, colRgb, 1, false, (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53, washImg);
+            Renderer.drawWatercolorTriangle(ctx, A, B, C, colRgb, 1, true, (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53, washImg);
           }
           for (const e of art.edges || []) {
             const A = art.stars[e.a], B = art.stars[e.b];
             if (!A || !B) continue;
             const colRgb = Renderer.getSeatColorForMode(e.owner || 1, entry.mode === 'couple' ? 'couple' : 'solo').rgb;
-            Renderer.drawPencilLine(ctx, A, B, `rgba(${colRgb}, 0.88)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.2);
+            Renderer.drawPencilLine(ctx, A, B, `rgba(${colRgb}, 0.90)`, 1, (e.a + 1) * 31 + (e.b + 1) * 17, 2.2);
           }
           for (const s of art.stars) {
-            ctx.fillStyle = '#4A433C';
-            ctx.beginPath(); ctx.arc(s.x, s.y, 3.2, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#FFF5DF';
+            ctx.beginPath(); ctx.arc(s.x, s.y, 3.0, 0, Math.PI * 2); ctx.fill();
           }
           ctx.restore();
         }
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = inkMain;
-        ctx.font = wxFont.font(15.5, 400);
-        ctx.fillText(String(entry.title || '观星明信片').slice(0, 16), viewW / 2, cardShowY + cardShowH - 40);
+        ctx.font = wxFont.font(18, 400, 'serif');
+        ctx.fillText(String(entry.title || '观星明信片').slice(0, 16), viewW / 2, cardShowY + cardShowH - 52);
         ctx.fillStyle = inkMuted;
-        ctx.font = wxFont.font(11.5, 400);
-        ctx.fillText(String(entry.plaque || `手账第 ${jIdx + 1} 页`).slice(0, 26), viewW / 2, cardShowY + cardShowH - 18);
+        ctx.font = wxFont.font(12, 300);
+        ctx.fillText(String(entry.plaque || `手账第 ${jIdx + 1} 页`).slice(0, 26), viewW / 2, cardShowY + cardShowH - 24);
         ctx.restore();
 
         if (entries.length > 1) {
@@ -5122,33 +5859,55 @@ function createWeChatApp(options = {}) {
           const dotsStartX = viewW / 2 - ((showDots - 1) * dotGap) / 2;
           for (let i = 0; i < showDots; i++) {
             ctx.save();
-            ctx.fillStyle = i === (jIdx % showDots) ? '#8A8279' : 'rgba(138, 130, 121, 0.34)';
+            ctx.fillStyle = i === (jIdx % showDots) ? '#E8B86D' : 'rgba(218, 226, 238, 0.28)';
             ctx.beginPath();
-            ctx.arc(dotsStartX + i * dotGap, dotsY, i === (jIdx % showDots) ? 3.5 : 3, 0, Math.PI * 2);
+            ctx.arc(dotsStartX + i * dotGap, dotsY, i === (jIdx % showDots) ? 3.5 : 2.6, 0, Math.PI * 2);
             ctx.fill();
             ctx.restore();
           }
         }
 
         const saveW = Math.min(212, viewW - 104);
-        const saveH = 48;
+        const saveH = 46;
         const saveX = Math.round((viewW - saveW) / 2);
-        const saveY = viewH - botPad - saveH - 18;
-        wxUi.drawWatercolorBrushPill(ctx, saveX, saveY, saveW, saveH, '    保存这张星图', {
-          palette: 'apricot',
-          textColor: '#2E2A26',
-          font: wxFont.font(16, 400),
-          seed: 53
+        const saveY = viewH - botPad - saveH - 42;
+        drawStarryActionPill(ctx, saveX, saveY, saveW, saveH, '    保存这张星图', {
+          variant: 'gold', font: wxFont.font(15, 400)
         });
-        drawAssetIcon('iconSave', saveX + saveW / 2 - 58, saveY + saveH / 2, 20, { isNight: false, color: '#2E2A26' });
+        drawAssetIcon('iconSave', saveX + saveW / 2 - 58, saveY + saveH / 2, 18, { isNight: true, color: '#F6EBCE' });
         hits.addRect('col_journal_save', saveX, saveY, saveW, saveH, () => {
           audio.select();
           saveCollectionPosterToAlbum({ kind: 'journal', entry });
         }, 11);
+
+        const delY = saveY + saveH + 24;
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = wxFont.font(13, 300);
+        ctx.fillStyle = 'rgba(218, 226, 238, 0.56)';
+        ctx.fillText('删除这一页', viewW / 2, delY);
+        ctx.restore();
+        hits.addRect('col_journal_delete', viewW / 2 - 54, delY - 16, 108, 32, () => {
+          audio.select();
+          if (wxEnv && typeof wxEnv.showModal === 'function') {
+            wxEnv.showModal({
+              title: '移出手账',
+              content: `确定将《${entry.title || '观星明信片'}》从我的手账中删除吗？`,
+              confirmText: '删除',
+              cancelText: '取消',
+              success: (mRes) => {
+                if (mRes && mRes.confirm) deleteJournalEntry(entry.id);
+              }
+            });
+          } else {
+            deleteJournalEntry(entry.id);
+          }
+        }, 11);
         return;
       }
 
-      // Tab 1: 「星空画集」 — 6 watercolor constellation themes
+      // Tab 1: 「星空画集」 — 6 constellation themes in dark museum folio
       const themes = CollectionCatalog.COLLECTION_THEMES || [];
       let curIdx = themes.findIndex((t) => t.id === st.colThemeId);
       if (curIdx < 0) curIdx = 0;
@@ -5162,17 +5921,51 @@ function createWeChatApp(options = {}) {
 
       drawPostcardBase();
 
-      // Artwork / constellation inside postcard
-      colCanvasBox = { x: cardShowX + 18, y: cardShowY + 16, w: cardShowW - 36, h: cardShowH - 76 };
-      drawThemeBackdrop(ctx, colCanvasBox, theme, false, { radius: 8, imgAlpha: 0.88, washAlpha: 0.34, border: false });
+      // Grand full-bleed artwork & constellation window inside museum folio
+      colCanvasBox = { x: cardShowX + 12, y: cardShowY + 12, w: cardShowW - 24, h: artRegionH };
+      drawThemeBackdrop(ctx, colCanvasBox, theme, true, { radius: 12, imgAlpha: 0.98, washAlpha: 0.08, border: false });
+
+      // Seamless bottom atmospheric fade dissolving painting into folio footer
+      ctx.save();
+      wxUi.roundRectPath(ctx, colCanvasBox.x, colCanvasBox.y, colCanvasBox.w, colCanvasBox.h, 12);
+      ctx.clip();
+      const fadeH = Math.round(colCanvasBox.h * 0.28);
+      const fadeGrad = ctx.createLinearGradient(0, colCanvasBox.y + colCanvasBox.h - fadeH, 0, colCanvasBox.y + colCanvasBox.h);
+      fadeGrad.addColorStop(0, 'rgba(9, 18, 34, 0)');
+      fadeGrad.addColorStop(1, 'rgba(9, 18, 34, 0.92)');
+      ctx.fillStyle = fadeGrad;
+      ctx.fillRect(colCanvasBox.x, colCanvasBox.y + colCanvasBox.h - fadeH, colCanvasBox.w, fadeH);
+      ctx.restore();
+
+      // Delicate top-left season exhibit badge
+      if (theme.seasonTag) {
+        ctx.save();
+        const tagText = theme.seasonTag;
+        ctx.font = wxFont.font(10.5, 400);
+        const tagW = Math.ceil(ctx.measureText(tagText).width) + 20;
+        const tagH = 22;
+        const tagX = colCanvasBox.x + 12;
+        const tagY = colCanvasBox.y + 12;
+        wxUi.roundRectPath(ctx, tagX, tagY, tagW, tagH, 11);
+        ctx.fillStyle = 'rgba(8, 16, 30, 0.58)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 184, 109, 0.34)';
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(242, 224, 186, 0.92)';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tagText, tagX + tagW / 2, tagY + tagH / 2 + 0.5);
+        ctx.restore();
+      }
 
       for (const [ia, ib] of theme.lines || []) {
         const A = theme.stars[ia], B = theme.stars[ib];
         if (!A || !B) continue;
         const bothLit = litSet.has(ia) && litSet.has(ib);
         ctx.save();
-        ctx.strokeStyle = bothLit ? (theme.accentHex || '#C9985A') : 'rgba(120,114,106,0.24)';
-        ctx.lineWidth = bothLit ? 1.5 : 1;
+        ctx.strokeStyle = bothLit ? (theme.accentHex || '#E8B86D') : 'rgba(200, 214, 232, 0.22)';
+        ctx.lineWidth = bothLit ? 1.4 : 0.9;
         if (!bothLit) ctx.setLineDash([3, 3]);
         ctx.beginPath();
         ctx.moveTo(colCanvasBox.x + A.x * colCanvasBox.w, colCanvasBox.y + A.y * colCanvasBox.h);
@@ -5184,13 +5977,24 @@ function createWeChatApp(options = {}) {
         const sx = colCanvasBox.x + starPt.x * colCanvasBox.w;
         const sy = colCanvasBox.y + starPt.y * colCanvasBox.h;
         const isLit = litSet.has(starPt.idx);
+        const isMajor = starPt.major !== false;
         ctx.save();
         if (isLit) {
-          ctx.fillStyle = theme.accentHex || '#E0A854';
-          ctx.beginPath(); ctx.arc(sx, sy, 4.2, 0, Math.PI * 2); ctx.fill();
+          if (typeof Renderer.drawCelestialStar === 'function') {
+            Renderer.drawCelestialStar(ctx, sx, sy, isMajor ? 5.6 : 3.2, {
+              glowRgb: theme.washRgb || '232, 184, 109',
+              coreHex: '#FFF6E0',
+              phase: starPt.idx * 0.5,
+              t: now
+            });
+          } else {
+            ctx.fillStyle = theme.accentHex || '#E8B86D';
+            ctx.beginPath(); ctx.arc(sx, sy, isMajor ? 4.4 : 2.8, 0, Math.PI * 2); ctx.fill();
+          }
         } else {
-          ctx.strokeStyle = 'rgba(120,114,106,0.42)';
-          ctx.beginPath(); ctx.arc(sx, sy, 3.8, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = isMajor ? 'rgba(232, 213, 168, 0.50)' : 'rgba(200, 214, 232, 0.28)';
+          ctx.lineWidth = isMajor ? 1.1 : 0.85;
+          ctx.beginPath(); ctx.arc(sx, sy, isMajor ? 3.8 : 2.4, 0, Math.PI * 2); ctx.stroke();
         }
         ctx.restore();
       }
@@ -5211,16 +6015,39 @@ function createWeChatApp(options = {}) {
         ctx.restore();
       }
 
-      // Postcard title & star progress below artwork
+      // Grand editorial folio footer: title, poetic subtitle, and starlight progress bar
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = inkMain;
-      ctx.font = wxFont.font(15.5, 400);
-      ctx.fillText(`NO.${String(1201 + curIdx).padStart(4, '0')} · ${theme.title}`, viewW / 2, cardShowY + cardShowH - 40);
-      ctx.fillStyle = inkMuted;
-      ctx.font = wxFont.font(11.5, 400);
-      ctx.fillText(`已点亮 ${lit.length} / 24 颗星 · 星尘 ${stardust}`, viewW / 2, cardShowY + cardShowH - 18);
+      const latinLabel = theme.latinName ? ` · ${theme.latinName}` : '';
+      ctx.fillStyle = '#F6ECD7';
+      ctx.font = wxFont.font(19, 400, 'serif');
+      ctx.fillText(`${theme.title}${latinLabel}`, viewW / 2, cardShowY + cardShowH - 76);
+
+      if (theme.subtitle) {
+        ctx.fillStyle = 'rgba(218, 226, 238, 0.68)';
+        ctx.font = wxFont.font(11.5, 300);
+        ctx.fillText(theme.subtitle, viewW / 2, cardShowY + cardShowH - 50);
+      }
+
+      // Delicate golden starlight progress hairline
+      const barW = Math.min(148, cardShowW - 120);
+      const barH = 2.5;
+      const barX = Math.round(viewW / 2 - barW / 2);
+      const barY = cardShowY + cardShowH - 34;
+      wxUi.roundRectPath(ctx, barX, barY, barW, barH, 1.25);
+      ctx.fillStyle = 'rgba(218, 226, 238, 0.16)';
+      ctx.fill();
+      if (lit.length > 0) {
+        const fillW = Math.max(5, Math.round(barW * Math.min(1, lit.length / 24)));
+        wxUi.roundRectPath(ctx, barX, barY, fillW, barH, 1.25);
+        ctx.fillStyle = theme.accentHex || '#E8B86D';
+        ctx.fill();
+      }
+
+      ctx.fillStyle = 'rgba(232, 213, 168, 0.72)';
+      ctx.font = wxFont.font(11, 300);
+      ctx.fillText(`已点亮 ${lit.length} / 24 颗星 · 星尘 ${stardust}`, viewW / 2, cardShowY + cardShowH - 17);
       ctx.restore();
 
       // Left '<' & Right '>' swipe chevrons
@@ -5237,56 +6064,53 @@ function createWeChatApp(options = {}) {
         st.colThemeId = themes[nextIdx].id;
       }, 11);
 
-      // Pagination dots centered below postcard
+      // Pagination dots centered below folio
       const dotsY = cardShowY + cardShowH + 22;
       const dotGap = 14;
       const dotsStartX = viewW / 2 - ((themes.length - 1) * dotGap) / 2;
       for (let i = 0; i < themes.length; i++) {
         ctx.save();
-        ctx.fillStyle = i === curIdx ? '#8A8279' : 'rgba(138, 130, 121, 0.34)';
+        ctx.fillStyle = i === curIdx ? '#E8B86D' : 'rgba(218, 226, 238, 0.28)';
         ctx.beginPath();
-        ctx.arc(dotsStartX + i * dotGap, dotsY, i === curIdx ? 3.5 : 3, 0, Math.PI * 2);
+        ctx.arc(dotsStartX + i * dotGap, dotsY, i === curIdx ? 3.5 : 2.6, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
 
       // Smart bottom action area
-      const priW = Math.min(232, viewW - 88);
-      const priH = 48;
+      const priW = Math.min(236, viewW - 84);
+      const priH = 46;
       const priX = Math.round((viewW - priW) / 2);
       const priY = viewH - botPad - priH - 42;
 
       if (!isFullLit) {
         const hasDust = stardust >= 1;
-        wxUi.drawWatercolorBrushPill(ctx, priX, priY, priW, priH, '消耗星尘点亮一颗星', {
-          palette: 'apricot',
-          textColor: '#2E2A26',
+        drawStarryActionPill(ctx, priX, priY, priW, priH, '消耗星尘点亮一颗星', {
+          variant: 'gold',
+          starNodes: hasDust,
           disabled: !hasDust,
-          disabledAlpha: 0.56,
-          font: wxFont.font(15.5, 400),
-          seed: 53
+          disabledAlpha: 0.45,
+          font: wxFont.font(15, 400)
         });
         hits.addRect('col_primary_action', priX, priY, priW, priH, () => {
           audio.select();
           lightNextStarInTheme(theme);
         }, 11);
       } else if (isSelected) {
-        wxUi.drawWatercolorBrushPill(ctx, priX, priY, priW, priH, '正在使用中 ✓', {
-          palette: 'cream',
-          textColor: '#7E756B',
-          font: wxFont.font(15.5, 400),
-          seed: 53
+        drawStarryActionPill(ctx, priX, priY, priW, priH, '正在使用中 ✓', {
+          variant: 'moon',
+          textColor: 'rgba(218, 226, 238, 0.72)',
+          font: wxFont.font(15, 400)
         });
         hits.addRect('col_primary_action', priX, priY, priW, priH, () => {
           audio.select();
           showToast(`当前正在使用《${theme.title}》星空主题`);
         }, 11);
       } else {
-        wxUi.drawWatercolorBrushPill(ctx, priX, priY, priW, priH, '设为当前主题', {
-          palette: 'gold',
-          textColor: '#2E2A26',
-          font: wxFont.font(15.5, 400),
-          seed: 53
+        drawStarryActionPill(ctx, priX, priY, priW, priH, '设为当前主题', {
+          variant: 'gold',
+          starNodes: true,
+          font: wxFont.font(15, 400)
         });
         hits.addRect('col_primary_action', priX, priY, priW, priH, () => {
           audio.select();
@@ -5294,21 +6118,21 @@ function createWeChatApp(options = {}) {
         }, 11);
       }
 
-      // Secondary light text links below primary CTA (zero cluttered borders)
+      // Secondary light text links below primary CTA
       const subLinkY = priY + priH + 24;
       ctx.save();
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = wxFont.font(13, 400);
+      ctx.font = wxFont.font(13, 300);
 
       if (!isFullLit && lit.length > 0 && !isSelected) {
         const leftX = viewW / 2 - 58;
         const rightX = viewW / 2 + 58;
         ctx.fillStyle = inkMuted;
         ctx.fillText('保存这张星图', leftX, subLinkY);
-        ctx.fillStyle = 'rgba(126, 117, 107, 0.45)';
+        ctx.fillStyle = 'rgba(218, 226, 238, 0.35)';
         ctx.fillText('·', viewW / 2, subLinkY);
-        ctx.fillStyle = '#8F6A3E';
+        ctx.fillStyle = '#E8B86D';
         ctx.fillText('设为当前主题', rightX, subLinkY);
 
         hits.addRect('col_save_album', leftX - 48, subLinkY - 16, 96, 32, () => {
@@ -5319,19 +6143,22 @@ function createWeChatApp(options = {}) {
           audio.select();
           applySelectedTheme(theme);
         }, 11);
-      } else if (!isFullLit && isSelected) {
-        const leftX = viewW / 2 - 54;
-        const rightX = viewW / 2 + 54;
+      } else if (isSelected) {
+        const leftX = viewW / 2 - 58;
+        const rightX = viewW / 2 + 58;
         ctx.fillStyle = inkMuted;
         ctx.fillText('保存这张星图', leftX, subLinkY);
-        ctx.fillStyle = 'rgba(126, 117, 107, 0.45)';
+        ctx.fillStyle = 'rgba(218, 226, 238, 0.35)';
         ctx.fillText('·', viewW / 2, subLinkY);
-        ctx.fillStyle = '#9C948A';
-        ctx.fillText('正在使用中 ✓', rightX, subLinkY);
+        ctx.fillStyle = 'rgba(232, 184, 109, 0.82)';
+        ctx.fillText('恢复默认夜空', rightX, subLinkY);
 
         hits.addRect('col_save_album', leftX - 48, subLinkY - 16, 96, 32, () => {
           audio.select();
           saveCollectionPosterToAlbum({ kind: 'gallery', theme, litSet });
+        }, 11);
+        hits.addRect('col_reset_theme', rightX - 48, subLinkY - 16, 96, 32, () => {
+          resetSelectedTheme();
         }, 11);
       } else {
         ctx.fillStyle = inkMuted;
@@ -5341,8 +6168,8 @@ function createWeChatApp(options = {}) {
           saveCollectionPosterToAlbum({ kind: 'gallery', theme, litSet });
         }, 11);
         if (!isFullLit && lit.length === 0) {
-          ctx.fillStyle = 'rgba(138, 129, 122, 0.72)';
-          ctx.font = wxFont.font(11, 400);
+          ctx.fillStyle = 'rgba(218, 226, 238, 0.52)';
+          ctx.font = wxFont.font(11, 300);
           ctx.fillText('点亮 1 颗星即可试用，满 24 颗永久激活主题', viewW / 2, subLinkY + 20);
         }
       }
@@ -5350,10 +6177,156 @@ function createWeChatApp(options = {}) {
       return;
     }
 
+    if (st.modal === 'cosmos') {
+      const item = st.dailyCosmos || DailyCosmos.getLocalDailyCosmos();
+      const mW = Math.min(324, viewW - 48);
+      const mH = Math.min(432, viewH - 116);
+      const mX = Math.round((viewW - mW) / 2);
+      const mY = Math.round((viewH - mH) / 2);
+
+      hits.addRect('cosmos_backdrop', 0, 0, viewW, viewH, () => {
+        audio.select();
+        st.modal = null;
+      }, 9);
+      hits.addRect('cosmos_card_guard', mX, mY, mW, mH, () => {}, 10);
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(2, 6, 16, 0.62)';
+      ctx.shadowBlur = 32;
+      ctx.shadowOffsetY = 14;
+      const g = ctx.createLinearGradient(mX, mY, mX, mY + mH);
+      g.addColorStop(0, 'rgba(13, 26, 46, 0.94)');
+      g.addColorStop(1, 'rgba(8, 16, 30, 0.97)');
+      wxUi.roundRectPath(ctx, mX, mY, mW, mH, 20);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      wxUi.roundRectPath(ctx, mX, mY, mW, mH, 20);
+      ctx.strokeStyle = 'rgba(232, 184, 109, 0.38)';
+      ctx.lineWidth = 1.05;
+      ctx.stroke();
+
+      wxUi.roundRectPath(ctx, mX + 6, mY + 6, mW - 12, mH - 12, 15);
+      ctx.strokeStyle = 'rgba(232, 213, 168, 0.14)';
+      ctx.lineWidth = 0.75;
+      ctx.stroke();
+
+      const cm = 12;
+      const carm = 9;
+      ctx.strokeStyle = 'rgba(232, 184, 109, 0.56)';
+      ctx.lineWidth = 1.05;
+      ctx.lineCap = 'round';
+      for (const [bx, by, dx, dy] of [
+        [mX + cm, mY + cm, 1, 1],
+        [mX + mW - cm, mY + cm, -1, 1],
+        [mX + cm, mY + mH - cm, 1, -1],
+        [mX + mW - cm, mY + mH - cm, -1, -1]
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(bx + dx * carm, by);
+        ctx.lineTo(bx, by);
+        ctx.lineTo(bx, by + dy * carm);
+        ctx.stroke();
+      }
+
+      const closeX = mX + mW - 26;
+      const closeY = mY + 26;
+      ctx.strokeStyle = 'rgba(218, 226, 238, 0.58)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(closeX - 5, closeY - 5); ctx.lineTo(closeX + 5, closeY + 5);
+      ctx.moveTo(closeX + 5, closeY - 5); ctx.lineTo(closeX - 5, closeY + 5);
+      ctx.stroke();
+      hits.addCircle('cosmos_close', closeX, closeY, 22, () => {
+        audio.select();
+        st.modal = null;
+      }, 11);
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(232, 198, 128, 0.82)';
+      ctx.font = wxFont.font(11.5, 400);
+      ctx.fillText(`${item.dateLabel}  ·  ${item.category || '今夜星讯'}`, viewW / 2, mY + 38);
+
+      ctx.fillStyle = '#F6ECD7';
+      ctx.font = wxFont.font(17, 400, 'serif');
+      const hLines = wrapTextLines(ctx, item.headline, mW - 56, 3);
+      let curY = mY + 84;
+      for (const ln of hLines) {
+        ctx.fillText(ln, viewW / 2, curY);
+        curY += 26;
+      }
+
+      const dY = curY + 8;
+      ctx.strokeStyle = 'rgba(232, 184, 109, 0.34)';
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(viewW / 2 - 58, dY); ctx.lineTo(viewW / 2 - 10, dY);
+      ctx.moveTo(viewW / 2 + 10, dY); ctx.lineTo(viewW / 2 + 58, dY);
+      ctx.stroke();
+      ctx.fillStyle = '#E8B86D';
+      ctx.beginPath();
+      ctx.arc(viewW / 2, dY, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(218, 226, 238, 0.82)';
+      ctx.font = wxFont.font(12.5, 300);
+      const dLines = wrapTextLines(ctx, item.detail, mW - 56, 5);
+      let detY = dY + 28;
+      for (const ln of dLines) {
+        ctx.fillText(ln, viewW / 2, detY);
+        detY += 21;
+      }
+
+      ctx.fillStyle = 'rgba(232, 198, 128, 0.78)';
+      ctx.font = wxFont.font(11.5, 400);
+      ctx.fillText(`观测来源 · ${item.source}`, viewW / 2, mY + mH - 122);
+      ctx.restore();
+
+      const btnW = Math.min(216, mW - 56);
+      const btnH = 42;
+      const btnX = Math.round(viewW / 2 - btnW / 2);
+      const btnY = mY + mH - 94;
+      drawStarryActionPill(ctx, btnX, btnY, btnW, btnH, '保存今日星讯海报', {
+        variant: 'gold',
+        starNodes: true,
+        font: wxFont.font(14, 400)
+      });
+      hits.addRect('cosmos_save_poster', btnX, btnY, btnW, btnH, () => {
+        audio.select();
+        saveCosmosPosterToAlbum(item);
+      }, 11);
+
+      const shareLinkY = btnY + btnH + 24;
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(232, 213, 168, 0.76)';
+      ctx.font = wxFont.font(12.5, 300);
+      ctx.fillText('转发给想一起看星的人', viewW / 2, shareLinkY);
+      ctx.restore();
+      hits.addRect('cosmos_share_friend', viewW / 2 - 86, shareLinkY - 16, 172, 32, () => {
+        audio.select();
+        if (wxEnv && typeof wxEnv.shareAppMessage === 'function') {
+          try {
+            wxEnv.shareAppMessage({
+              title: `${item.dateLabel} · ${String(item.headline || '').slice(0, 22)}`,
+              query: 'from=daily_cosmos'
+            });
+            return;
+          } catch (_) {}
+        }
+        wxShare.shareChallenge();
+      }, 11);
+      return;
+    }
+
     if (st.modal === 'profile') {
       const cardH = Math.min(410, viewH - 96);
       const cy = (viewH - cardH) / 2;
-      wxUi.drawCard(ctx, cx, cy, cardW, cardH, { isNight, radius: 22, stacked: false });
+      drawStarryFolioCard(ctx, cx, cy, cardW, cardH, { radius: 22 });
 
       const col = st.collection || { stardust: 0, litByTheme: {} };
       let totalLit = 0;
@@ -5369,13 +6342,11 @@ function createWeChatApp(options = {}) {
       );
       const honorTitle = (st.honors && (st.honors.weeklyTitle || st.honors.dailyBadge)) || '初见星旅人';
 
-      Renderer.drawChubbyStar(ctx, viewW / 2, cy + 56, 24, {
-        mood: 'happy',
-        isNight,
-        t: now,
-        phase: 0.4,
-        color: { r: 234, g: 192, b: 108 }
-      });
+      if (typeof Renderer.drawCelestialStar === 'function') {
+        Renderer.drawCelestialStar(ctx, viewW / 2, cy + 56, 20, { glowRgb: '232, 184, 109', coreHex: '#FFF6E0', phase: 0.4, t: now });
+      } else {
+        Renderer.drawChubbyStar(ctx, viewW / 2, cy + 56, 24, { mood: 'happy', isNight, t: now, phase: 0.4, color: { r: 234, g: 192, b: 108 } });
+      }
 
       ctx.save();
       ctx.textAlign = 'center';
@@ -5444,12 +6415,12 @@ function createWeChatApp(options = {}) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = inkMain;
-      ctx.font = wxFont.font(21, 400);
-      ctx.fillText('双人房间', viewW / 2, topPad + 16);
+      ctx.font = wxFont.font(22, 400, 'serif');
+      ctx.fillText('双人星局', viewW / 2, topPad + 16);
       ctx.textAlign = 'right';
       ctx.fillStyle = roomNight ? '#D4C8AE' : '#8D727B';
       ctx.font = wxFont.font(13.5, 400);
-      ctx.fillText(`房号 ${st.roomCode || '----'}`, viewW - 22, topPad + 16);
+      ctx.fillText(`局号 ${st.roomCode || '----'}`, viewW - 22, topPad + 16);
       ctx.restore();
 
       if (st.roomExpired) {
@@ -5459,12 +6430,12 @@ function createWeChatApp(options = {}) {
         wxUi.drawDashedStar(ctx, viewW / 2, expY + 56, 28, roomNight, '');
         ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.fillStyle = inkMain; ctx.font = wxFont.font(15.5, 500);
-        ctx.fillText(st.roomExpired.message || '该星图房间已过期或已关闭', viewW / 2, expY + 112);
+        ctx.fillText(st.roomExpired.message || '该双人星局已过期或已关闭', viewW / 2, expY + 112);
         ctx.fillStyle = inkMuted; ctx.font = wxFont.font(12, 400);
-        ctx.fillText('可以新建一间双人房，再邀请好友加入', viewW / 2, expY + 138);
+        ctx.fillText('可以新建一场双人星局，再邀请好友加入', viewW / 2, expY + 138);
         ctx.restore();
-        wxUi.drawWatercolorBrushPill(ctx, cx + 32, expY + 166, cardW - 64, 44, '创建新房间', {
-          palette: isCoupleRoom ? 'rose' : 'gold', textColor: '#2E2A26', font: wxFont.font(15, 400), seed: 17
+        drawStarryActionPill(ctx, cx + 32, expY + 166, cardW - 64, 44, '创建新星局', {
+          variant: isCoupleRoom ? 'rose' : 'gold', starNodes: true, font: wxFont.font(15, 400)
         });
         hits.addRect('room_expired_create', cx + 32, expY + 166, cardW - 64, 44, () => {
           audio.select(); st.roomExpired = null; st.roomData = null; st.roomCode = null;
@@ -5482,7 +6453,7 @@ function createWeChatApp(options = {}) {
       const applyRoomSwitch = (nextCfg) => {
         audio.select();
         if (!isHost) {
-          showToast('仅房主可切换模式与星图');
+          showToast('仅发起人可切换模式与星图');
           return;
         }
         if (nextCfg.roomMode) st.roomKind = nextCfg.roomMode;
@@ -5499,108 +6470,65 @@ function createWeChatApp(options = {}) {
         }
       };
 
-      // Top 2 borderless translucent switcher capsules (1:1 v3-05)
-      const capFill = roomNight ? 'rgba(255, 250, 238, 0.10)' : 'rgba(130, 100, 108, 0.09)';
-      const activePillFill = roomNight ? 'rgba(255, 250, 238, 0.18)' : 'rgba(228, 132, 139, 0.24)';
-      const activeTextCol = roomNight ? '#FFFFFF' : '#4A363D';
-      const capH = 34;
-      const capW = Math.min(258, viewW - 76);
-      const capX = Math.round((viewW - capW) / 2);
-
-      // Row 1: 模式 · 纯圆角分段轨道（无生硬斜杠）
-      const row1Y = topPad + 54;
-      wxUi.roundRectPath(ctx, capX, row1Y, capW, capH, capH / 2);
-      ctx.fillStyle = capFill;
-      ctx.fill();
+      // Airy frameless celestial mode switcher (no bulky capsule stack; starfield auto-matched to mode)
+      const modeTabY = topPad + 66;
+      const modeTabOffset = 62;
+      const m1Cx = viewW / 2 - modeTabOffset;
+      const m2Cx = viewW / 2 + modeTabOffset;
+      const activeTextCol = roomNight ? '#F5EAD4' : '#4A363D';
+      const activeUnderline = isCoupleRoom ? '#E28690' : '#E8B86D';
 
       ctx.save();
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = inkMuted;
-      ctx.font = wxFont.font(12.5, 400);
-      ctx.fillText('模式', capX + 16, row1Y + capH / 2 + 0.5);
-
-      const seg1TrackX = capX + 54;
-      const seg1TrackW = capW - 60;
-      const mW = Math.floor((seg1TrackW - 4) / 2);
-      const m1X = seg1TrackX + 2;
-      const m2X = m1X + mW;
-      if (activeMode === 'versus') {
-        wxUi.roundRectPath(ctx, m1X, row1Y + 4, mW, capH - 8, (capH - 8) / 2);
-        ctx.fillStyle = activePillFill;
-        ctx.fill();
-      } else {
-        wxUi.roundRectPath(ctx, m2X, row1Y + 4, mW, capH - 8, (capH - 8) / 2);
-        ctx.fillStyle = activePillFill;
-        ctx.fill();
-      }
       ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = activeMode === 'versus' ? activeTextCol : inkMuted;
-      ctx.font = wxFont.font(13, activeMode === 'versus' ? 500 : 400);
-      ctx.fillText('普通对战', m1X + mW / 2, row1Y + capH / 2 + 0.5);
+      ctx.font = wxFont.font(15, activeMode === 'versus' ? 500 : 300);
+      ctx.fillText('普通对战', m1Cx, modeTabY);
+
+      ctx.fillStyle = roomNight ? 'rgba(218, 226, 238, 0.28)' : 'rgba(141, 114, 123, 0.34)';
+      ctx.font = wxFont.font(12, 300);
+      ctx.fillText('·', viewW / 2, modeTabY);
+
       ctx.fillStyle = activeMode === 'couple' ? activeTextCol : inkMuted;
-      ctx.font = wxFont.font(13, activeMode === 'couple' ? 500 : 400);
-      ctx.fillText('恋人模式', m2X + mW / 2, row1Y + capH / 2 + 0.5);
-      ctx.restore();
+      ctx.font = wxFont.font(15, activeMode === 'couple' ? 500 : 300);
+      ctx.fillText('恋人模式', m2Cx, modeTabY);
 
-      hits.addRect('room_mode_versus', m1X - 2, row1Y - 2, mW + 4, capH + 4, () => {
-        applyRoomSwitch({ roomMode: 'versus', presetKey: activePreset });
-      }, 11);
-      hits.addRect('room_mode_couple', m2X - 2, row1Y - 2, mW + 4, capH + 4, () => {
-        // Switching to 恋人模式 auto-recommends 心动 (couple_heart), while still allowing manual switching
-        applyRoomSwitch({ roomMode: 'couple', presetKey: 'couple_heart' });
-      }, 11);
-
-      // Row 2: 星图 · 纯圆角三段轨道（无生硬斜杠）
-      const row2Y = row1Y + capH + 12;
-      wxUi.roundRectPath(ctx, capX, row2Y, capW, capH, capH / 2);
-      ctx.fillStyle = capFill;
+      const actCx = activeMode === 'couple' ? m2Cx : m1Cx;
+      wxUi.roundRectPath(ctx, actCx - 16, modeTabY + 14, 32, 1.8, 0.9);
+      ctx.fillStyle = activeUnderline;
       ctx.fill();
 
-      ctx.save();
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.fillStyle = inkMuted;
-      ctx.font = wxFont.font(12.5, 400);
-      ctx.fillText('星图', capX + 16, row2Y + capH / 2 + 0.5);
-
-      const seg2TrackX = capX + 54;
-      const seg2TrackW = capW - 60;
-      const pSegW = Math.floor((seg2TrackW - 4) / 3);
-      const presetOpts = [
-        { key: 'classic', label: '经典', x: seg2TrackX + 2, w: pSegW },
-        { key: 'couple_heart', label: '心动', x: seg2TrackX + 2 + pSegW, w: pSegW },
-        { key: 'couple_moon', label: '弯月', x: seg2TrackX + 2 + pSegW * 2, w: pSegW }
-      ];
-      presetOpts.forEach((opt) => {
-        const sel = activePreset === opt.key;
-        if (sel) {
-          wxUi.roundRectPath(ctx, opt.x, row2Y + 4, opt.w, capH - 8, (capH - 8) / 2);
-          ctx.fillStyle = activePillFill;
-          ctx.fill();
-        }
-        ctx.textAlign = 'center';
-        ctx.fillStyle = sel ? activeTextCol : inkMuted;
-        ctx.font = wxFont.font(13, sel ? 500 : 400);
-        ctx.fillText(opt.label, opt.x + opt.w / 2, row2Y + capH / 2 + 0.5);
-        hits.addRect(`room_preset_${opt.key}`, opt.x - 2, row2Y - 2, opt.w + 4, capH + 4, () => {
-          applyRoomSwitch({ presetKey: opt.key });
-        }, 11);
-      });
+      // Quiet poetic hint explaining automatic starfield curation
+      ctx.fillStyle = isCoupleRoom ? 'rgba(138, 98, 108, 0.78)' : 'rgba(218, 226, 238, 0.52)';
+      ctx.font = wxFont.font(12, 300);
+      ctx.fillText(
+        isCoupleRoom ? '专属心动 · 弯月恋人星图，每局智能浮现' : '每局随机生成静谧星图',
+        viewW / 2,
+        modeTabY + 38
+      );
       ctx.restore();
+
+      hits.addRect('room_mode_versus', m1Cx - 50, modeTabY - 20, 100, 40, () => {
+        applyRoomSwitch({ roomMode: 'versus', presetKey: 'classic' });
+      }, 11);
+      hits.addRect('room_mode_couple', m2Cx - 50, modeTabY - 20, 100, 40, () => {
+        const romanticPresets = ['couple_heart', 'couple_moon'];
+        const nextRomantic = romanticPresets[Math.random() < 0.5 ? 0 : 1];
+        applyRoomSwitch({ roomMode: 'couple', presetKey: nextRomantic });
+      }, 11);
 
       const seatColors = isCoupleRoom
         ? [{ r: 238, g: 146, b: 144 }, { r: 174, g: 152, b: 208 }]
-        : [{ r: 242, g: 132, b: 118 }, { r: 96, g: 210, b: 204 }];
+        : [{ r: 232, g: 184, b: 109 }, { r: 127, g: 176, b: 214 }];
       const roomSeats = (st.roomData && Array.isArray(st.roomData.seats)) ? st.roomData.seats : null;
       const slots = [0, 1].map((idx) => {
         if (roomSeats && roomSeats[idx]) {
           const s = roomSeats[idx];
           if (s.type !== 'human' && s.type !== 'ai') return { occupied: false, seat: idx + 1 };
           const isSlotHost = st.roomData.hostSeat === s.seat;
-          return { occupied: true, host: isSlotHost, name: String(s.name || (s.type === 'ai' ? 'AI' : `星旅人${s.seat}`)).slice(0, 8), tag: isSlotHost ? '房主' : '', color: seatColors[idx] };
+          return { occupied: true, host: isSlotHost, name: String(s.name || (s.type === 'ai' ? 'AI' : `星旅人${s.seat}`)).slice(0, 8), tag: isSlotHost ? '发起人' : '', color: seatColors[idx] };
         }
-        if (idx === 0) return { occupied: true, host: true, name: (st.nickname || '星旅人').slice(0, 8), tag: '房主', color: seatColors[0] };
+        if (idx === 0) return { occupied: true, host: true, name: (st.nickname || '星旅人').slice(0, 8), tag: '发起人', color: seatColors[0] };
         return { occupied: false, seat: 2 };
       });
 
@@ -5610,7 +6538,7 @@ function createWeChatApp(options = {}) {
         audio.select();
         if ((hasInvitedAny || hasOtherPlayers) && wxEnv && typeof wxEnv.showModal === 'function') {
           wxEnv.showModal({
-            title: '退出房间', content: '离开后当前房间将关闭，刚才发出的邀请会失效，确定退出吗？',
+            title: '退出星局', content: '离开后当前星局将关闭，刚才发出的邀请会失效，确定退出吗？',
             confirmText: '确定退出', cancelText: '继续等待',
             success: (res) => { if (res && res.confirm) exitRoomModal(); }
           });
@@ -5620,8 +6548,46 @@ function createWeChatApp(options = {}) {
       }, 11);
 
       // Center large whitespace: 2 symmetrical floating star seats + stardust connection line
-      const starMidY = Math.round(viewH * 0.475);
-      const seatOffsetX = Math.min(86, Math.round(viewW * 0.23));
+      const starMidY = Math.round(viewH * 0.470);
+      const seatOffsetX = Math.min(90, Math.round(viewW * 0.24));
+
+      // In 恋人模式, subtly breathe a romantic heart-constellation silhouette behind the two seats
+      if (isCoupleRoom) {
+        const hBreath = 0.5 + 0.5 * Math.sin(now * 0.0018);
+        const hScale = Math.min(1.0, viewW / 390) * (1 + 0.015 * hBreath);
+        const hPts = [
+          { x: 0, y: -56 },
+          { x: -58, y: -96 },
+          { x: -112, y: -44 },
+          { x: -86, y: 26 },
+          { x: 0, y: 94 },
+          { x: 86, y: 26 },
+          { x: 112, y: -44 },
+          { x: 58, y: -96 }
+        ];
+        ctx.save();
+        ctx.translate(viewW / 2, starMidY + 4);
+        ctx.scale(hScale, hScale);
+        ctx.strokeStyle = `rgba(222, 134, 146, ${(0.16 + 0.08 * hBreath).toFixed(3)})`;
+        ctx.lineWidth = 1.05;
+        ctx.setLineDash([4, 6]);
+        ctx.beginPath();
+        hPts.forEach((p, idx) => {
+          if (idx === 0) ctx.moveTo(p.x, p.y);
+          else ctx.lineTo(p.x, p.y);
+        });
+        ctx.closePath();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        hPts.forEach((p, idx) => {
+          const tw = 0.42 + 0.35 * Math.sin(now * 0.0022 + idx * 0.9);
+          ctx.fillStyle = `rgba(232, 146, 158, ${tw.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        });
+        ctx.restore();
+      }
       const seatCenters = [viewW / 2 - seatOffsetX, viewW / 2 + seatOffsetX];
       const bothOccupied = Boolean(slots[0].occupied && slots[1].occupied);
 
@@ -5694,22 +6660,33 @@ function createWeChatApp(options = {}) {
           halo.addColorStop(1, `rgba(${slot.color.r}, ${slot.color.g}, ${slot.color.b}, 0)`);
           ctx.fillStyle = halo;
           ctx.beginPath(); ctx.arc(starCx, starCy, 56, 0, Math.PI * 2); ctx.fill();
-          Renderer.drawChubbyStar(ctx, starCx, starCy, 34, { mood: 'happy', isNight: roomNight, t: now, phase: idx * 1.1, color: slot.color });
+          if (typeof Renderer.drawCelestialStar === 'function') {
+            Renderer.drawCelestialStar(ctx, starCx, starCy, 22, {
+              glowRgb: `${slot.color.r}, ${slot.color.g}, ${slot.color.b}`,
+              coreHex: '#FFF6E0',
+              phase: idx * 1.1,
+              t: now
+            });
+          } else {
+            Renderer.drawChubbyStar(ctx, starCx, starCy, 34, { mood: 'happy', isNight: roomNight, t: now, phase: idx * 1.1, color: slot.color });
+          }
 
           if (slot.host) {
-            // Generous 40x22 badge with vertical padding & exact middle baseline (prevents 「房主」 clipping)
             const badgeX = starCx + 14;
-            const badgeY = starCy - 45;
+            const badgeY = starCy - 44;
             const badgeW = 40;
-            const badgeH = 22;
-            wxUi.roundRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 8);
-            ctx.fillStyle = '#9BC2A2';
+            const badgeH = 20;
+            wxUi.roundRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 10);
+            ctx.fillStyle = roomNight ? 'rgba(232, 184, 109, 0.20)' : 'rgba(228, 132, 139, 0.22)';
             ctx.fill();
+            ctx.strokeStyle = roomNight ? 'rgba(232, 184, 109, 0.56)' : 'rgba(214, 128, 136, 0.52)';
+            ctx.lineWidth = 0.9;
+            ctx.stroke();
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#243026';
-            ctx.font = wxFont.font(10.5, 500);
-            ctx.fillText('房主', badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5);
+            ctx.fillStyle = roomNight ? '#F5EAD4' : '#4A363D';
+            ctx.font = wxFont.font(10.5, 400);
+            ctx.fillText('发起人', badgeX + badgeW / 2, badgeY + badgeH / 2 + 0.5);
           }
 
           const isMySlot = idx === (mySeatNum - 1);
@@ -5742,7 +6719,7 @@ function createWeChatApp(options = {}) {
             st.invitedSeats[idx] = true;
             const code = String(st.roomCode || '6600');
             wxShare.shareChallenge({ roomCode: code, seed: Number(code) || 6600, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
-            showToast(`已生成房间 #${code} 微信邀请`);
+            showToast(`已生成星局 #${code} 微信邀请`);
           }, 11);
         }
         ctx.restore();
@@ -5753,21 +6730,20 @@ function createWeChatApp(options = {}) {
       const btnX = Math.round((viewW - btnW) / 2);
       const subH = 42;
       const subY = viewH - botPad - subH;
-      const startH = 50;
-      const startY = subY - 18 - startH;
+      const startH = 48;
+      const startY = subY - 22 - startH;
 
       const playerCount = slots.filter((s) => s.occupied).length;
       const canHostStart = isHost && playerCount >= 2;
       if (canHostStart) {
-        wxUi.drawWatercolorBrushPill(ctx, btnX, startY, btnW, startH, '开始对战', {
-          palette: isCoupleRoom ? 'rose' : 'gold',
-          textColor: '#241F1A',
-          font: wxFont.font(18, 500),
-          seed: 41
+        drawStarryActionPill(ctx, btnX, startY, btnW, startH, '开始对战', {
+          variant: isCoupleRoom ? 'rose' : 'gold',
+          starNodes: true,
+          font: wxFont.font(16.5, 400)
         });
       } else {
         // Soft translucent outlined waiting capsule (no muddy brown disabled block!)
-        const waitLabel = playerCount < 2 ? '等待好友入座…' : '等待房主开始…';
+        const waitLabel = playerCount < 2 ? '等待好友入座…' : '等待发起人开始…';
         ctx.save();
         wxUi.roundRectPath(ctx, btnX, startY, btnW, startH, startH / 2);
         ctx.fillStyle = roomNight ? 'rgba(255, 250, 238, 0.08)' : 'rgba(228, 132, 139, 0.09)';
@@ -5784,10 +6760,15 @@ function createWeChatApp(options = {}) {
       }
       hits.addRect('room_start', btnX, startY, btnW, startH, () => {
         audio.select();
-        if (playerCount < 2) { showToast('等待好友加入房间后再开始'); return; }
-        if (!isHost) { showToast('等待房主点击开始对战'); return; }
+        if (playerCount < 2) { showToast('等待好友加入星局后再开始'); return; }
+        if (!isHost) { showToast('等待发起人点击开始对战'); return; }
         if (st.roomData && roomSocket.isConnected()) {
-          roomSocket.startMatch(null, activePreset, activeMode);
+          const launchPreset = activeMode === 'couple'
+            ? (activePreset === 'couple_heart' || activePreset === 'couple_moon'
+              ? activePreset
+              : (Math.random() < 0.5 ? 'couple_heart' : 'couple_moon'))
+            : 'classic';
+          roomSocket.startMatch(null, launchPreset, activeMode);
         } else {
           showToast('联机通道连接中，请稍候重试');
         }
@@ -5795,21 +6776,18 @@ function createWeChatApp(options = {}) {
 
       const halfGap = 14;
       const halfW = (btnW - halfGap) / 2;
-      const subPalette = roomNight ? 'mutedDark' : 'mutedLight';
-      wxUi.drawWatercolorBrushPill(ctx, btnX, subY, halfW, subH, '输入房号', {
-        palette: subPalette,
-        textColor: roomNight ? '#EAE2D0' : '#4A363D',
-        font: wxFont.font(14.5, 400),
-        seed: 57
+      drawStarryActionPill(ctx, btnX, subY, halfW, subH, '输入局号', {
+        variant: 'moon',
+        textColor: roomNight ? '#DCE6F2' : '#4A363D',
+        font: wxFont.font(14, 400)
       });
       hits.addRect('room_join_code', btnX, subY, halfW, subH, () => { audio.select(); handleJoinRoomByCodeTap(); }, 11);
 
       const shareX = btnX + halfW + halfGap;
-      wxUi.drawWatercolorBrushPill(ctx, shareX, subY, halfW, subH, '微信邀请', {
-        palette: subPalette,
-        textColor: roomNight ? '#EAE2D0' : '#4A363D',
-        font: wxFont.font(14.5, 400),
-        seed: 63
+      drawStarryActionPill(ctx, shareX, subY, halfW, subH, '微信邀请', {
+        variant: 'moon',
+        textColor: roomNight ? '#DCE6F2' : '#4A363D',
+        font: wxFont.font(14, 400)
       });
       hits.addRect('room_share', shareX, subY, halfW, subH, () => {
         audio.select();
@@ -5817,7 +6795,7 @@ function createWeChatApp(options = {}) {
         if (!slots[1].occupied) st.invitedSeats[1] = true;
         const code = String(st.roomCode || '6600');
         wxShare.shareChallenge({ roomCode: code, seed: Number(code) || 6600, score: 0, name: st.nickname, stageIdx: st.selectedStageIdx });
-        showToast(`已拉起房间 #${code} 微信邀请`);
+        showToast(`已拉起星局 #${code} 微信邀请`);
       }, 11);
     }
   }
@@ -5826,7 +6804,7 @@ function createWeChatApp(options = {}) {
     if (!ctx || st.destroyed) return;
     const now = (typeof nowTs === 'number' && nowTs > 1e12) ? nowTs : Date.now();
     const visualMode = getActiveVisualMode();
-    const isNight = visualMode === 'versus';
+    const isNight = visualMode !== 'couple';
     hits.clear();
     desiredWxAuthRect = null;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -6009,9 +6987,15 @@ function createWeChatApp(options = {}) {
   function handleTouchStart(x, y) {
     if (typeof audio.startAmbient === 'function') audio.startAmbient();
     if (st.vsIntro) st.vsIntro = null;
+    if (st.modal === 'collection') {
+      st.colSwipeStart = { x, y, t: Date.now() };
+    } else {
+      st.colSwipeStart = null;
+    }
     // 1. Always check active top UI/modal hits first
     const hit = hits.hitTest(x, y);
     if (hit) {
+      st.colSwipeStart = null;
       if (typeof hit.onTap === 'function') hit.onTap();
       return;
     }
@@ -6062,19 +7046,34 @@ function createWeChatApp(options = {}) {
           applyPlayerAction({ type: 'edge', seat: mySeat, a: fromId, b: sHit });
           return;
         }
-        // Smoothly switch selection to star B if B itself has any valid edge (prevents deadlocking on star A)
-        const targetHasValid = es.stars.some((s) => s.id !== sHit && Engine.isValidEdge(es, sHit, s.id));
-        if (targetHasValid) {
-          st.selectedStar = sHit;
-          st.pointer.dragging = true;
-          audio.select();
-          if (Adapter) Adapter.vibrate('light', wxEnv);
-          return;
-        }
+        const info = typeof Engine.getEdgeBlockReason === 'function'
+          ? Engine.getEdgeBlockReason(es, st.selectedStar, sHit)
+          : { ok: false, reason: 'invalid' };
         const target = es.stars[sHit];
+        const reasonMap = {
+          star: '被中间星星挡住了',
+          edge: '不能与已有连线交叉',
+          dark: '被暗星挡住了',
+          exists: '这两颗星已经连过了'
+        };
+        const msg = reasonMap[info.reason] || '这两颗星暂时连不上';
+        const nowMs = Date.now();
+        if (info.reason === 'star' && info.blockerId != null) {
+          st.shakeStar = { id: info.blockerId, born: nowMs, dur: STAR_SHAKE_MS };
+          st.blockFlash = { reason: 'star', blockerId: info.blockerId, born: nowMs, dur: 900 };
+        } else if (info.reason === 'edge' && info.blockerEdge) {
+          st.shakeStar = { id: sHit, born: nowMs, dur: STAR_SHAKE_MS };
+          st.blockFlash = { reason: 'edge', blockerEdge: info.blockerEdge, born: nowMs, dur: 900 };
+        } else {
+          st.shakeStar = { id: sHit, born: nowMs, dur: STAR_SHAKE_MS };
+        }
         if (target) {
-          st.shakeStar = { id: sHit, born: Date.now(), dur: STAR_SHAKE_MS };
-          st.bubbles = [{ x: target.x, y: target.y - 22, text: '这两颗星暂时连不上', born: Date.now(), life: 1400 }];
+          st.bubbles = [{ x: target.x, y: target.y - 22, text: msg, born: nowMs, life: 1400 }];
+        }
+        const curHasValid = es.stars.some((s) => s.id !== st.selectedStar && Engine.isValidEdge(es, st.selectedStar, s.id));
+        const targetHasValid = es.stars.some((s) => s.id !== sHit && Engine.isValidEdge(es, sHit, s.id));
+        if (!curHasValid && targetHasValid) {
+          st.selectedStar = sHit;
         }
         audio.cancel();
         st.pointer.dragging = false;
@@ -6099,6 +7098,32 @@ function createWeChatApp(options = {}) {
   }
 
   function handleTouchEnd(x, y) {
+    if (st.modal === 'collection' && st.colSwipeStart) {
+      const dx = x - st.colSwipeStart.x;
+      const dy = y - st.colSwipeStart.y;
+      const dt = Date.now() - st.colSwipeStart.t;
+      st.colSwipeStart = null;
+      if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 650) {
+        if (st.colTab === 'journal') {
+          const entries = Array.isArray(st.journalEntries) ? st.journalEntries : [];
+          if (entries.length > 1) {
+            audio.select();
+            const cur = ((st.journalIdx || 0) % entries.length + entries.length) % entries.length;
+            st.journalIdx = dx < 0 ? (cur + 1) % entries.length : (cur - 1 + entries.length) % entries.length;
+          }
+        } else {
+          const themes = CollectionCatalog.COLLECTION_THEMES || [];
+          if (themes.length > 1) {
+            audio.select();
+            let curIdx = themes.findIndex((t) => t.id === st.colThemeId);
+            if (curIdx < 0) curIdx = 0;
+            const nextIdx = dx < 0 ? (curIdx + 1) % themes.length : (curIdx - 1 + themes.length) % themes.length;
+            st.colThemeId = themes[nextIdx].id;
+          }
+        }
+        return;
+      }
+    }
     if (!st.pointer.dragging) return;
     st.pointer.dragging = false;
     const es = st.engineState;
@@ -6106,9 +7131,36 @@ function createWeChatApp(options = {}) {
     if (!es || st.selectedStar === null || es.turn !== mySeat || es.phase !== 'draw') return;
     const p = toBoardLogical(x, y);
     const sHit = starHit(p.x, p.y);
-    if (sHit !== null && sHit !== st.selectedStar && Engine.isValidEdge(es, st.selectedStar, sHit)) {
-      const fromId = st.selectedStar;
-      applyPlayerAction({ type: 'edge', seat: mySeat, a: fromId, b: sHit });
+    if (sHit !== null && sHit !== st.selectedStar) {
+      if (Engine.isValidEdge(es, st.selectedStar, sHit)) {
+        const fromId = st.selectedStar;
+        applyPlayerAction({ type: 'edge', seat: mySeat, a: fromId, b: sHit });
+      } else {
+        const info = typeof Engine.getEdgeBlockReason === 'function'
+          ? Engine.getEdgeBlockReason(es, st.selectedStar, sHit)
+          : { ok: false, reason: 'invalid' };
+        const target = es.stars[sHit];
+        const reasonMap = {
+          star: '被中间星星挡住了',
+          edge: '不能与已有连线交叉',
+          dark: '被暗星挡住了',
+          exists: '这两颗星已经连过了'
+        };
+        const nowMs = Date.now();
+        if (info.reason === 'star' && info.blockerId != null) {
+          st.shakeStar = { id: info.blockerId, born: nowMs, dur: STAR_SHAKE_MS };
+          st.blockFlash = { reason: 'star', blockerId: info.blockerId, born: nowMs, dur: 900 };
+        } else if (info.reason === 'edge' && info.blockerEdge) {
+          st.shakeStar = { id: sHit, born: nowMs, dur: STAR_SHAKE_MS };
+          st.blockFlash = { reason: 'edge', blockerEdge: info.blockerEdge, born: nowMs, dur: 900 };
+        } else {
+          st.shakeStar = { id: sHit, born: nowMs, dur: STAR_SHAKE_MS };
+        }
+        if (target) {
+          st.bubbles = [{ x: target.x, y: target.y - 22, text: reasonMap[info.reason] || '这两颗星暂时连不上', born: nowMs, life: 1400 }];
+        }
+        audio.cancel();
+      }
     }
   }
 
@@ -6200,6 +7252,16 @@ function createWeChatApp(options = {}) {
         trackEvent('share_enter', { seed: chal.seed, inviter: chal.fromName });
         startStageOrChallenge('challenge', chal.seed);
       }
+    }
+
+    // Refresh Daily Cosmos Dispatch from cloud once per day (local curated almanac renders immediately on frame 0)
+    if (transport && typeof transport.fetchDailyCosmos === 'function') {
+      const todayKey = st.dailyCosmos ? st.dailyCosmos.dateKey : DailyCosmos.getBeijingDateParts().dateKey;
+      transport.fetchDailyCosmos(todayKey).then((res) => {
+        if (res && res.ok && res.entry) {
+          st.dailyCosmos = DailyCosmos.normalizeCosmosEntry(res.entry);
+        }
+      }).catch(() => {});
     }
 
     // Hydrate persisted local collection immediately so selectedTheme takes effect on first frame

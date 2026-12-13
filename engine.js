@@ -695,6 +695,8 @@
     return edges.some(e => e.a === u && e.b === v);
   }
 
+  const STAR_CLEAR_R = 13.5;
+
   function isValidEdge(state, i, j, edgesOverride) {
     if (!state || !Array.isArray(state.stars)) return false;
     const stars = state.stars;
@@ -705,11 +707,10 @@
 
     const A = stars[i];
     const B = stars[j];
-    const clearR = Math.max(22, Math.min(CANONICAL_W, CANONICAL_H) * 0.062);
 
     for (let k = 0; k < stars.length; k++) {
       if (k === i || k === j) continue;
-      if (pointToSegDist(stars[k], A, B, true) < clearR) return false;
+      if (pointToSegDist(stars[k], A, B, true) < STAR_CLEAR_R) return false;
     }
 
     const darkStars = state.darkStars || [];
@@ -725,6 +726,43 @@
     }
 
     return true;
+  }
+
+  function getEdgeBlockReason(state, i, j, edgesOverride) {
+    if (!state || !Array.isArray(state.stars)) return { ok: false, reason: 'invalid' };
+    const stars = state.stars;
+    const edges = edgesOverride || state.edges || [];
+    if (i === j || i == null || j == null) return { ok: false, reason: 'invalid' };
+    if (i < 0 || j < 0 || i >= stars.length || j >= stars.length) return { ok: false, reason: 'invalid' };
+    if (hasEdge(edges, i, j)) return { ok: false, reason: 'exists' };
+
+    const A = stars[i];
+    const B = stars[j];
+
+    for (let k = 0; k < stars.length; k++) {
+      if (k === i || k === j) continue;
+      if (pointToSegDist(stars[k], A, B, true) < STAR_CLEAR_R) {
+        return { ok: false, reason: 'star', blockerId: k };
+      }
+    }
+
+    const darkStars = state.darkStars || [];
+    for (let dIdx = 0; dIdx < darkStars.length; dIdx++) {
+      const d = darkStars[dIdx];
+      if (pointToSegDist(d, A, B, false) < d.r) {
+        return { ok: false, reason: 'dark', blockerDarkIdx: dIdx };
+      }
+    }
+
+    for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+      const e = edges[eIdx];
+      if (e.a === i || e.a === j || e.b === i || e.b === j) continue;
+      if (segIntersect(A, B, stars[e.a], stars[e.b])) {
+        return { ok: false, reason: 'edge', blockerEdge: { a: e.a, b: e.b } };
+      }
+    }
+
+    return { ok: true, reason: null };
   }
 
   function getAllValidMoves(state, edgesOverride) {
@@ -3001,6 +3039,7 @@
     logicalToScreen,
     createMatchState,
     isValidEdge,
+    getEdgeBlockReason,
     getAllValidMoves,
     findNewTriangles,
     computeLargestNebula,

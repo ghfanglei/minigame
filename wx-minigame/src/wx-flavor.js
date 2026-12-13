@@ -144,7 +144,7 @@ function pickStarWhisper(info = {}) {
   if (won && streak >= 2) {
     return `静心连星，已连续点亮 ${streak} 场星夜`;
   }
-  return `微风与暖纸，今夜点亮 ${count} 处星域`;
+  return `星光落定，今夜点亮 ${count} 处星域`;
 }
 
 function drawSpacedText(ctx, text, cx, y, spacing = 1.2) {

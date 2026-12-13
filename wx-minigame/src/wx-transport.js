@@ -131,21 +131,27 @@ function createWxTransport(opts = {}) {
   }
 
   async function updateNickname(userId, nickname) {
-    const clean = String(nickname || '').trim().slice(0, 12) || '星旅人';
+    const clean = String(nickname || '').trim().slice(0, 12);
+    if (!clean) {
+      return { ok: false, error: 'invalid_nickname', message: '昵称不能为空' };
+    }
     const r = await callCloud('loginOrUpdateProfile', { nickname: clean });
-    const prof = loadLocal(LOCAL_PROFILE_KEY, {
-      user: { userId, nickname: clean },
-      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
-      honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
-    });
     if (r.networkOk && r.ok && r.data && r.data.user) {
+      const prof = loadLocal(LOCAL_PROFILE_KEY, {
+        user: { userId, nickname: r.data.user.nickname || clean },
+        collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+        honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+      });
       prof.user = r.data.user;
       saveLocal(LOCAL_PROFILE_KEY, prof);
       return { ok: true, user: r.data.user };
     }
-    prof.user.nickname = clean;
-    saveLocal(LOCAL_PROFILE_KEY, prof);
-    return { ok: true, user: prof.user };
+    // Strictly reject unsafe or unverified nicknames — never bypass content security check locally
+    return {
+      ok: false,
+      error: (r && (r.error || (r.data && r.data.error))) || 'sec_check_failed',
+      message: (r && r.data && r.data.message) || '昵称包含敏感或不适当内容，请修改后重试'
+    };
   }
 
   async function submitScore(payload = {}) {
@@ -261,10 +267,25 @@ function createWxTransport(opts = {}) {
     const verifiedScore = Number(payload.reportedScore) || 0;
     const nextTotal = (run ? run.totalScore : 0) + verifiedScore;
     const todayBjtKey = Adapter ? Adapter.getBjtDateKey() : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-    const submitToLeaderboards = (scoreVal, stageVal) => {
+    const nick = payload.nickname || '';
+    const addLocalStardust = (delta) => {
+      const add = Math.max(0, Math.floor(Number(delta) || 0));
+      const prof = loadLocal(LOCAL_PROFILE_KEY, {
+        user: { userId: 'wx_local_guest', nickname: nick || '星旅人' },
+        collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+        honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+      });
+      if (!prof.collection) prof.collection = { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
+      prof.collection.stardust = Math.max(0, Number(prof.collection.stardust) || 0) + add;
+      saveLocal(LOCAL_PROFILE_KEY, prof);
+      return prof.collection;
+    };
+    const submitToLeaderboards = async (scoreVal, stageVal) => {
       if (!(scoreVal > 0) || !hasCloud()) return;
-      submitScore({ score: scoreVal, type: 'daily', periodKey: todayBjtKey, stageNum: stageVal }).catch(() => {});
-      submitScore({ score: scoreVal, type: 'weekly', stageNum: stageVal }).catch(() => {});
+      await Promise.all([
+        submitScore({ score: scoreVal, type: 'daily', periodKey: todayBjtKey, stageNum: stageVal, nickname: nick }).catch(() => {}),
+        submitScore({ score: scoreVal, type: 'weekly', stageNum: stageVal, nickname: nick }).catch(() => {})
+      ]);
     };
 
     if (won && run) {
@@ -276,7 +297,9 @@ function createWxTransport(opts = {}) {
       run.pendingLossScore = 0;
       run.snapshot = null;
       saveLocal(LOCAL_STREAK_KEY, run);
-      submitToLeaderboards(nextTotal, run.stageNum - 1);
+      const earnedDustWin = Math.max(1, Number(payload.earnedStardust) || 1);
+      const updatedColWin = addLocalStardust(earnedDustWin);
+      await submitToLeaderboards(nextTotal, run.stageNum - 1);
       return {
         ok: true,
         data: {
@@ -287,7 +310,8 @@ function createWxTransport(opts = {}) {
           totalScore: nextTotal,
           nextStageNum: run.stageNum,
           nextSeed: run.seed,
-          earnedStardust: 1
+          earnedStardust: earnedDustWin,
+          collection: updatedColWin
         }
       };
     }
@@ -313,7 +337,9 @@ function createWxTransport(opts = {}) {
       run.pendingLossScore = 0;
       saveLocal(LOCAL_STREAK_KEY, run);
     }
-    submitToLeaderboards(nextTotal, run ? run.stageNum : 1);
+    const earnedDustLoss = Math.max(1, Number(payload.earnedStardust) || 1);
+    const updatedColLoss = addLocalStardust(earnedDustLoss);
+    await submitToLeaderboards(nextTotal, run ? run.stageNum : 1);
     return {
       ok: true,
       data: {
@@ -322,7 +348,8 @@ function createWxTransport(opts = {}) {
         canRevive: false,
         verifiedScore,
         totalScore: nextTotal,
-        earnedStardust: 1
+        earnedStardust: earnedDustLoss,
+        collection: updatedColLoss
       }
     };
   }
@@ -448,6 +475,26 @@ function createWxTransport(opts = {}) {
       callCloud('loginOrUpdateProfile', { collection: col }).catch(() => {});
     }
     return { ok: true, data: { ok: true, collection: col } };
+  }
+
+  async function fetchDailyCosmos(dateKey) {
+    const cacheKey = 'third_star_daily_cosmos_v1';
+    try {
+      const cached = typeof storageGet === 'function' ? storageGet(cacheKey) : null;
+      if (cached && cached.dateKey === dateKey && cached.entry && cached.entry.headline) {
+        return { ok: true, entry: cached.entry };
+      }
+    } catch (_) {}
+    const r = await callCloud('getDailyCosmos', { dateKey: dateKey || '' });
+    if (r && r.ok && r.entry && r.entry.headline) {
+      try {
+        if (typeof storageSet === 'function') {
+          storageSet(cacheKey, { dateKey: dateKey || r.entry.dateKey || '', entry: r.entry });
+        }
+      } catch (_) {}
+      return { ok: true, entry: r.entry };
+    }
+    return { ok: false, entry: null };
   }
 
   async function sendEvents() {

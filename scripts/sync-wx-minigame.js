@@ -13,6 +13,7 @@ const COPY_MANIFEST = [
   ['engine.js', 'cloudfunctions/starGame/shared/engine.js'],
   ['src/core/streak-config.js', 'shared/streak-config.js'],
   ['src/data/collection-catalog.js', 'shared/collection-catalog.js'],
+  ['src/data/daily-cosmos.js', 'shared/daily-cosmos.js'],
   ['src/platform/adapter.js', 'shared/adapter.js'],
   ['src/platform/ad-manager.js', 'shared/ad-manager.js'],
   ['src/render/watercolor-renderer.js', 'shared/watercolor-renderer.js']
