@@ -579,6 +579,60 @@ function createStarGameHandler(deps = {}) {
     return { ok: true };
   }
 
+  function normalizeLitStarList(arr) {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    for (const v of arr) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 0 && n < 24) {
+        seen.add(n);
+      }
+    }
+    return Array.from(seen).sort((a, b) => a - b);
+  }
+
+  function normalizeCollection(raw) {
+    const src = (raw && typeof raw === 'object') ? raw : {};
+    const litOut = {};
+    if (src.litByTheme && typeof src.litByTheme === 'object') {
+      for (const k of Object.keys(src.litByTheme)) {
+        const clean = normalizeLitStarList(src.litByTheme[k]);
+        if (clean.length > 0) litOut[k] = clean;
+      }
+    }
+    const trialsOut = {};
+    if (src.skinTrials && typeof src.skinTrials === 'object') {
+      for (const k of Object.keys(src.skinTrials)) {
+        const ts = Number(src.skinTrials[k]);
+        if (Number.isFinite(ts) && ts > 0) trialsOut[k] = ts;
+      }
+    }
+    return {
+      stardust: Math.max(0, Math.floor(Number(src.stardust) || 0)),
+      litByTheme: litOut,
+      selectedTheme: typeof src.selectedTheme === 'string' && src.selectedTheme.trim() ? src.selectedTheme.trim() : 'default',
+      skinTrials: trialsOut
+    };
+  }
+
+  function mergeCollections(baseRaw, incomingRaw) {
+    const base = normalizeCollection(baseRaw);
+    const inc = normalizeCollection(incomingRaw);
+    const mergedLit = {};
+    const themeIds = new Set([...Object.keys(base.litByTheme), ...Object.keys(inc.litByTheme)]);
+    for (const tid of themeIds) {
+      const union = normalizeLitStarList([...(base.litByTheme[tid] || []), ...(inc.litByTheme[tid] || [])]);
+      if (union.length > 0) mergedLit[tid] = union;
+    }
+    const mergedTrials = Object.assign({}, base.skinTrials, inc.skinTrials);
+    return {
+      stardust: inc.stardust,
+      litByTheme: mergedLit,
+      selectedTheme: inc.selectedTheme || base.selectedTheme || 'default',
+      skinTrials: mergedTrials
+    };
+  }
+
   async function handleLoginOrUpdateProfile(db, openid, event, now) {
     const usersCol = db.collection('users');
     const existing = await safeGetDoc(usersCol, openid);
@@ -591,6 +645,12 @@ function createStarGameHandler(deps = {}) {
     const distinctDefault = buildDistinctDefaultNickname(openid);
     if (!existing) {
       const nickname = isCustomNickname(incomingNick) ? incomingNick : distinctDefault;
+      const initCollection = event.collection && typeof event.collection === 'object'
+        ? normalizeCollection(event.collection)
+        : normalizeCollection(null);
+      if (Number.isFinite(Number(event.stardustDelta)) && Number(event.stardustDelta) > 0 && !(event.collection && typeof event.collection === 'object')) {
+        initCollection.stardust += Math.min(20, Math.floor(Number(event.stardustDelta)));
+      }
       const userDoc = {
         openid,
         nickname,
@@ -598,7 +658,7 @@ function createStarGameHandler(deps = {}) {
         totalGames: 0,
         bestScore: 0,
         rating: DEFAULT_RATING,
-        collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+        collection: initCollection,
         honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
         createdAt: now,
         updatedAt: now
@@ -634,11 +694,11 @@ function createStarGameHandler(deps = {}) {
       patch.nickname = distinctDefault;
     }
     if (event.collection && typeof event.collection === 'object') {
-      patch.collection = Object.assign(
-        { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
-        existing.collection || {},
-        event.collection
-      );
+      patch.collection = mergeCollections(existing.collection, event.collection);
+    } else if (Number.isFinite(Number(event.stardustDelta)) && Number(event.stardustDelta) > 0) {
+      const baseCol = normalizeCollection(existing.collection);
+      baseCol.stardust += Math.min(20, Math.floor(Number(event.stardustDelta)));
+      patch.collection = baseCol;
     }
     await usersCol.doc(openid).update({ data: patch });
     if (patch.nickname) {
@@ -667,12 +727,7 @@ function createStarGameHandler(deps = {}) {
       } catch (_) {}
     }
 
-    const finalCollection = patch.collection || existing.collection || {
-      stardust: 0,
-      litByTheme: {},
-      selectedTheme: 'default',
-      skinTrials: {}
-    };
+    const finalCollection = normalizeCollection(patch.collection || existing.collection);
     const finalHonors = existing.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null };
     const lvInfo = getLevelInfoFromRating(computeRatingFromUserDoc(existing));
 

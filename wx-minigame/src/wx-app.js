@@ -841,12 +841,15 @@ function createWeChatApp(options = {}) {
           const oppScore = (matchState.scores && matchState.scores[oppSeat]) || 0;
           const won = matchState.winner === mySeat;
           const isDraw = matchState.winner === 0 || myScore === oppScore;
+          const roomEarnedDust = isCoupleRoom ? 2 : (won ? 2 : 1);
+          const roomGrantKey = `room_${room.roomId || room.code || 'anon'}_${room.matchNo || matchState.seed || 0}_${(matchState.edges || []).length}`;
+          grantMatchStardustOnce(roomGrantKey, roomEarnedDust);
           const rich = buildResultEnrichment(matchState, {
             mode: isCoupleRoom ? 'couple' : 'room',
             won: isCoupleRoom ? true : won,
             stageNum: 1,
             finalScore: myScore,
-            earnedStardust: 0
+            earnedStardust: roomEarnedDust
           });
           if (isCoupleRoom) {
             const seatA = (room.seats && room.seats[0] && room.seats[0].name) || st.coupleNames[0] || '我';
@@ -862,6 +865,7 @@ function createWeChatApp(options = {}) {
               resonanceCount: st.coupleResonanceCount || 0,
               constellationTitle: `${seatA} & ${seatB} · 共绘《${tpl.name}》`,
               highlightText: `今晚星光共鸣 ${st.coupleResonanceCount || 0} 次`,
+              earnedStardust: roomEarnedDust,
               galleryPlaque: formatCoupleDatePlaque(new Date()),
               nextBtnText: '保存双人纪念图'
             }), false, 600);
@@ -891,7 +895,7 @@ function createWeChatApp(options = {}) {
               sub: `比分 ${myScore} : ${oppScore}${deltaSuffix}`,
               stampScore: myScore,
               stageScore: myScore,
-              earnedStardust: 0,
+              earnedStardust: roomEarnedDust,
               nextBtnText: isRandom ? '继续匹配' : '再来一局'
             }), false, Math.max(450, (st.aiReplayUntil > Date.now() ? (st.aiReplayUntil - Date.now()) : 0) + 450));
           }
@@ -922,6 +926,8 @@ function createWeChatApp(options = {}) {
     activeRun: null,
     honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
     collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+    lightingStarInFlight: false,
+    grantedStardustMatchKeys: {},
     dailyCosmos: DailyCosmos.getLocalDailyCosmos(),
     dailyInfo: null,
     dailyAdToken: null,
@@ -1217,10 +1223,62 @@ function createWeChatApp(options = {}) {
     return true;
   }
 
+  function normalizeLitStarList(arr) {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    for (const v of arr) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 0 && n < 24) seen.add(n);
+    }
+    return Array.from(seen).sort((a, b) => a - b);
+  }
+
+  function countOwnedTriangles(es, seatNum = 1) {
+    if (!es) return 0;
+    if (Array.isArray(es.triangles) && es.triangles.length > 0) {
+      return es.triangles.filter((t) => t && Number(t.owner) === Number(seatNum)).length;
+    }
+    if (Number(seatNum) === 1 && Number.isFinite(Number(es.playerTrisCount))) {
+      return Math.max(0, Math.floor(Number(es.playerTrisCount)));
+    }
+    return 0;
+  }
+
+  function calcSoloStardust(es) {
+    const triCount = countOwnedTriangles(es, 1);
+    return Math.max(1, CollectionCatalog.calcStardustFromTriangles(triCount, false));
+  }
+
+  async function grantMatchStardustOnce(matchKey, amount) {
+    const add = Math.max(0, Math.floor(Number(amount) || 0));
+    if (add <= 0) return null;
+    const key = String(matchKey || `m_${Date.now()}`);
+    if (!st.grantedStardustMatchKeys) st.grantedStardustMatchKeys = {};
+    if (st.grantedStardustMatchKeys[key]) return st.collection;
+    st.grantedStardustMatchKeys[key] = true;
+    // Keep map bounded
+    const keys = Object.keys(st.grantedStardustMatchKeys);
+    if (keys.length > 40) {
+      delete st.grantedStardustMatchKeys[keys[0]];
+    }
+    if (transport && typeof transport.grantStardust === 'function') {
+      try {
+        const res = await transport.grantStardust(add, { nickname: st.nickname });
+        if (res && res.collection) {
+          st.collection = res.collection;
+          return res.collection;
+        }
+      } catch (_) {}
+    }
+    if (!st.collection) st.collection = { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
+    st.collection.stardust = Math.max(0, Math.floor(Number(st.collection.stardust) || 0)) + add;
+    return st.collection;
+  }
+
   async function lightNextStarInTheme(theme) {
-    if (!theme || !theme.id) return false;
+    if (!theme || !theme.id || st.lightingStarInFlight) return false;
     const col = st.collection || { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
-    const lit = (col.litByTheme && col.litByTheme[theme.id]) || [];
+    const lit = normalizeLitStarList(col.litByTheme && col.litByTheme[theme.id]);
     const litSet = new Set(lit);
     if (lit.length >= 24) return false;
     if ((col.stardust || 0) < 1) {
@@ -1229,35 +1287,45 @@ function createWeChatApp(options = {}) {
     }
     const nextStar = (theme.stars || []).find((sp) => !litSet.has(sp.idx));
     if (!nextStar) return false;
-    const res = await transport.collectionAction({
-      userId: st.userId,
-      action: 'light_star',
-      themeId: theme.id,
-      starIdx: nextStar.idx
-    }).catch(() => null);
-    if (res && res.ok && res.data && res.data.collection) {
-      st.collection = res.data.collection;
-    } else {
-      col.stardust = Math.max(0, (col.stardust || 0) - 1);
-      if (!col.litByTheme) col.litByTheme = {};
-      const nextArr = lit.slice();
-      nextArr.push(nextStar.idx);
-      nextArr.sort((a, b) => a - b);
-      col.litByTheme[theme.id] = nextArr;
-      st.collection = col;
+    st.lightingStarInFlight = true;
+    try {
+      const res = await transport.collectionAction({
+        userId: st.userId,
+        action: 'light_star',
+        themeId: theme.id,
+        starIdx: nextStar.idx
+      }).catch(() => null);
+      if (res && res.ok === false) {
+        if (res.data && res.data.collection) st.collection = res.data.collection;
+        if (res.error === 'insufficient_stardust') {
+          showToast('星尘不足，完成对局即可获得星尘～');
+        }
+        return false;
+      }
+      if (res && res.ok && res.data && res.data.collection) {
+        st.collection = res.data.collection;
+      } else {
+        col.stardust = Math.max(0, (col.stardust || 0) - 1);
+        if (!col.litByTheme) col.litByTheme = {};
+        const nextArr = normalizeLitStarList(lit.concat([nextStar.idx]));
+        col.litByTheme[theme.id] = nextArr;
+        st.collection = col;
+      }
+      const updatedLit = normalizeLitStarList(st.collection.litByTheme && st.collection.litByTheme[theme.id]);
+      if (updatedLit.length >= 24) {
+        st.colCelebrationAt = Date.now();
+        audio.finish(true);
+        if (Adapter) Adapter.vibrate('medium', wxEnv);
+        showToast(`✨《${theme.title}》24 颗星全部点亮，可设为星空主题！`);
+      } else {
+        audio.claim(2, true);
+        if (Adapter) Adapter.vibrate('light', wxEnv);
+        showToast(`已点亮《${theme.title}》第 ${updatedLit.length} 颗星`);
+      }
+      return true;
+    } finally {
+      st.lightingStarInFlight = false;
     }
-    const updatedLit = (st.collection.litByTheme && st.collection.litByTheme[theme.id]) || [];
-    if (updatedLit.length >= 24) {
-      st.colCelebrationAt = Date.now();
-      audio.finish(true);
-      if (Adapter) Adapter.vibrate('medium', wxEnv);
-      showToast(`✨《${theme.title}》24 颗星全部点亮，可设为星空主题！`);
-    } else {
-      audio.claim(2, true);
-      if (Adapter) Adapter.vibrate('light', wxEnv);
-      showToast(`已点亮《${theme.title}》第 ${updatedLit.length} 颗星`);
-    }
-    return true;
   }
 
   const NO_LINE_START_PUNCT = new Set('，。！？；：、）】》」』”’.,!?;:·'.split(''));
@@ -3273,12 +3341,14 @@ function createWeChatApp(options = {}) {
       audio.finish(true);
       savedProgress.totalGamesPlayed = (savedProgress.totalGamesPlayed || 0) + 1;
       saveProgress();
+      const coupleEarnedDust = 2;
+      await grantMatchStardustOnce(`couple_local_${es.seed || 0}_${savedProgress.totalGamesPlayed}`, coupleEarnedDust);
       const seatA = (es.seats && es.seats[0] && es.seats[0].name) || (st.coupleNames && st.coupleNames[0]) || '我';
       const seatB = (es.seats && es.seats[1] && es.seats[1].name) || (st.coupleNames && st.coupleNames[1]) || 'TA';
       const tplKey = (es.config && es.config.coupleKey) || st.couplePresetKey || 'couple_heart';
       const tpl = (Engine.COUPLE_CONSTELLATIONS && Engine.COUPLE_CONSTELLATIONS[tplKey]) || { name: '心动' };
       const rich = buildResultEnrichment(es, {
-        mode: 'couple', won: true, stageNum: 1, finalScore: (es.triangles || []).length, earnedStardust: 0
+        mode: 'couple', won: true, stageNum: 1, finalScore: (es.triangles || []).length, earnedStardust: coupleEarnedDust
       });
       presentResultModal(Object.assign({}, rich, {
         mode: 'couple',
@@ -3289,6 +3359,7 @@ function createWeChatApp(options = {}) {
         resonanceCount: st.coupleResonanceCount || 0,
         constellationTitle: `${seatA} & ${seatB} · 共绘《${tpl.name}》`,
         highlightText: `今晚星光共鸣 ${st.coupleResonanceCount || 0} 次`,
+        earnedStardust: coupleEarnedDust,
         galleryPlaque: formatCoupleDatePlaque(new Date()),
         nextBtnText: '保存双人纪念图'
       }), false, 600);
@@ -3308,12 +3379,14 @@ function createWeChatApp(options = {}) {
       }
       saveProgress();
       const stageScore = es.scores[1];
+      const stageEarnedDust = calcSoloStardust(es);
+      await grantMatchStardustOnce(`${st.mode}_${st.selectedStageIdx}_${es.seed || 0}_${savedProgress.totalGamesPlayed}`, stageEarnedDust);
       const rich = buildResultEnrichment(es, {
         mode: st.mode,
         won,
         stageNum: st.selectedStageIdx + 1,
         finalScore: stageScore,
-        earnedStardust: 0
+        earnedStardust: stageEarnedDust
       });
       presentResultModal(Object.assign({
         mode: st.mode,
@@ -3322,7 +3395,7 @@ function createWeChatApp(options = {}) {
         sub: `比分 ${es.scores[1]} : ${es.scores[2]}`,
         stampScore: es.scores[1],
         stageScore: es.scores[1],
-        earnedStardust: 0,
+        earnedStardust: stageEarnedDust,
         nextBtnText: st.mode === 'challenge' ? '再试一次此图' : (won && st.selectedStageIdx + 1 < Engine.STAGES.length ? '进入下一章' : '再玩一局')
       }, rich));
       return;
@@ -3330,10 +3403,10 @@ function createWeChatApp(options = {}) {
 
     saveProgress();
     const usedProps = { rewind: es.rewindsUsed || 0 };
-    const p1Tris = Math.max(0, Number((es.scores && es.scores[1]) || es.playerTrisCount || 0));
+    const p1Tris = countOwnedTriangles(es, 1);
     const baseAutoScore = p1Tris * 10 + (won ? 50 : 10);
     const reportedScore = Math.max(Number(es.commercialScore) || 0, baseAutoScore);
-    const fallbackDust = Math.max(1, CollectionCatalog.calcStardustFromTriangles(p1Tris, false));
+    const fallbackDust = calcSoloStardust(es);
 
     if (st.mode === 'streak') {
       trackEvent('stage_end', { runId: st.runId, stageNum: st.stageNum, won, score: reportedScore });
@@ -3443,6 +3516,8 @@ function createWeChatApp(options = {}) {
           actions: st.actionLog,
           usedProps,
           reportedScore,
+          earnedStardust: fallbackDust,
+          nickname: st.nickname,
           adToken: st.dailyAdToken
         });
         data = (res && res.data) || {};
@@ -6118,12 +6193,21 @@ function createWeChatApp(options = {}) {
       wxUi.drawPill(ctx, cx + 22, cy + 196, cardW - 44, 38, '先这样吧，收下今夜星光', { isNight, font: '12.5px sans-serif' });
       hits.addRect('rescue_decline', cx + 22, cy + 196, cardW - 44, 38, async () => {
         st.modal = null;
+        const es = st.engineState;
+        const lossDust = calcSoloStardust(es);
         let data = {};
         if (st.runId) {
-          const res = await transport.finishStreakLoss({ userId: st.userId, runId: st.runId });
+          const res = await transport.finishStreakLoss({
+            userId: st.userId,
+            runId: st.runId,
+            earnedStardust: lossDust,
+            nickname: st.nickname
+          });
           data = (res && res.data) || {};
+        } else {
+          await grantMatchStardustOnce(`streak_decline_${Date.now()}`, lossDust);
+          data = { earnedStardust: lossDust, collection: st.collection };
         }
-        const es = st.engineState;
         const verified = data.verifiedScore != null ? data.verifiedScore : ((es && es.commercialScore) || 0);
         st.totalScore = data.totalScore != null ? data.totalScore : (st.totalScore + verified);
         if (data.collection) st.collection = data.collection;
@@ -6286,14 +6370,21 @@ function createWeChatApp(options = {}) {
         ctx.fillText(subLine, viewW / 2, titleY + 28);
       }
       // Reward & progression readout (stardust + cumulative wins)
+      const dustAdd = Math.max(0, Math.floor(Number(info.earnedStardust) || 0));
       if (!isCoupleRes && !isVersusRes) {
-        const dustAdd = Math.max(1, Number(info.earnedStardust || 0));
         const stagePts = Number(info.stageScore || 0);
         const totalW = Math.max(st.consecutiveWins || 0, savedProgress.totalWins || 0);
-        const rewardLine = stagePts > 0
-          ? `本局 +${stagePts} 分 · +${dustAdd} 星尘 · 累计 ${totalW} 胜`
-          : `获得 +${dustAdd} 星尘 · 累计 ${totalW} 胜`;
+        const parts = [];
+        if (stagePts > 0) parts.push(`本局 +${stagePts} 分`);
+        if (dustAdd > 0) parts.push(`+${dustAdd} 星尘`);
+        parts.push(`累计 ${totalW} 胜`);
+        const rewardLine = parts.join(' · ');
         ctx.fillStyle = '#E8C57B';
+        ctx.font = wxFont.font(12.5, 500);
+        ctx.fillText(rewardLine, viewW / 2, titleY + 52);
+      } else if (dustAdd > 0) {
+        const rewardLine = isCoupleRes ? `共绘奖励 +${dustAdd} 星尘` : `对局奖励 +${dustAdd} 星尘`;
+        ctx.fillStyle = isCoupleRes ? '#B96F78' : '#E8C57B';
         ctx.font = wxFont.font(12.5, 500);
         ctx.fillText(rewardLine, viewW / 2, titleY + 52);
       }
@@ -6872,7 +6963,7 @@ function createWeChatApp(options = {}) {
       if (curIdx < 0) curIdx = 0;
       const theme = themes[curIdx] || CollectionCatalog.getThemeById(st.colThemeId);
       const col = st.collection || { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
-      const lit = (col.litByTheme && col.litByTheme[theme.id]) || [];
+      const lit = normalizeLitStarList(col.litByTheme && col.litByTheme[theme.id]);
       const litSet = new Set(lit);
       const stardust = Math.max(0, Number(col.stardust) || 0);
       const isFullLit = lit.length >= 24;
@@ -7288,10 +7379,11 @@ function createWeChatApp(options = {}) {
       drawStarryFolioCard(ctx, cx, cy, cardW, cardH, { radius: 22 });
 
       const col = st.collection || { stardust: 0, litByTheme: {} };
+      const catalogThemes = CollectionCatalog.COLLECTION_THEMES || [];
       let totalLit = 0;
       if (col.litByTheme) {
-        Object.keys(col.litByTheme).forEach((k) => {
-          if (Array.isArray(col.litByTheme[k])) totalLit += col.litByTheme[k].length;
+        catalogThemes.forEach((th) => {
+          totalLit += normalizeLitStarList(col.litByTheme[th.id]).length;
         });
       }
       const bestScore = Math.max(

@@ -512,3 +512,232 @@ test('WeChat nickname association: unlinked user gets non-blocking UserInfoButto
   assert.equal(app2.getDebugState().modal, 'leaderboard', 'Declining auth on 星光榜 must still enter leaderboard cleanly');
   assert.equal(wxEnv2.keyboardCalls.length, 0, 'Declining auth on Home 星光榜 must not force keyboard popup');
 });
+
+test('Game share routes friends to Home screen (not battle screen), while explicit room invites still open Duo Room', async (t) => {
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const c1 = hub.createClient('openid_share_home_1');
+  let shareMenuCb = null;
+  let timelineCb = null;
+  let onShowCb = null;
+
+  const wxEnv = createMockWxEnv({ cloudClient: c1, initialNickname: '方磊' });
+  wxEnv.onShareAppMessage = (cb) => { shareMenuCb = cb; };
+  wxEnv.onShareTimeline = (cb) => { timelineCb = cb; };
+  wxEnv.onShow = (cb) => { onShowCb = cb; };
+  // Cold launch from a legacy share card carrying seed=20261206 -> must still land on Home, not battle!
+  wxEnv.getLaunchOptionsSync = () => ({ query: { seed: '20261206', challengeScore: '0', inviter: '方磊' } });
+
+  const app = createWeChatApp({
+    wxEnv,
+    canvas: { width: 393, height: 851, getContext: () => createInstrumentedContext2D() },
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
+  });
+  t.after(() => app.destroy());
+  await app.boot();
+
+  assert.equal(app.getDebugState().screen, 'home', 'Cold launch from share card must land on Home screen');
+  assert.equal(app.getDebugState().modal, null);
+
+  // Check menu share payload: must carry landing=home&from=share and NO seed=
+  assert.equal(typeof shareMenuCb, 'function');
+  assert.equal(typeof timelineCb, 'function');
+  const msg = shareMenuCb();
+  const tl = timelineCb();
+  assert.ok(msg.query.includes('landing=home'), `Share query should target home (${msg.query})`);
+  assert.equal(msg.query.includes('seed='), false, 'General share must not embed battle seed');
+  assert.ok(tl.query.includes('landing=home'), `Timeline query should target home (${tl.query})`);
+
+  // Hot launch via onShow from a new share card while user was previously on game screen -> returns cleanly to Home
+  app.startStreakMatch({ restart: true });
+  assert.equal(app.getDebugState().screen, 'game');
+  onShowCb({ query: { landing: 'home', from: 'share', inviter: '方磊' } });
+  assert.equal(app.getDebugState().screen, 'home', 'Hot launch from general share card must land on Home screen');
+  assert.equal(app.getDebugState().modal, null);
+
+  // Explicit 2P room invite must still open Duo Room modal
+  onShowCb({ query: { room: 'STAR88', inviter: '方磊' } });
+  assert.equal(app.getDebugState().modal, 'room', 'Explicit room invite must still open Duo Room');
+});
+
+test('Stardust & journal star accounting: cloud sync survives return-home/reboot, exact triangle formula, daily/fixed duo rewards, and cloud litByTheme union', async (t) => {
+  const { createWxTransport } = require('../wx-minigame/src/wx-transport.js');
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const c1 = hub.createClient('openid_dust_audit_1');
+  const wxEnv = createMockWxEnv({ cloudClient: c1, initialNickname: '方磊' });
+
+  // 1. Direct transport tests: settleStreak, settleDailyPuzzle, finishStreakLoss, grantStardust all persist to cloud
+  const tr = createWxTransport({
+    wxEnv,
+    cloudFunctionName: 'starGame'
+  });
+  await tr.wxLogin({ nickname: '方磊' });
+  await tr.startStreak({ restart: true });
+
+  // Win streak stage with 2 stardust -> cloud must store 2, and fetchProfile must NOT wipe it back to 0!
+  const winRes = await tr.settleStreak({
+    userId: 'openid_dust_audit_1',
+    stageNum: 1,
+    reportedScore: 160,
+    earnedStardust: 2,
+    nickname: '方磊',
+    _localWon: true
+  });
+  assert.equal(winRes.data.earnedStardust, 2);
+  assert.equal(winRes.data.collection.stardust, 2);
+
+  const profAfterWin = await tr.fetchProfile('openid_dust_audit_1');
+  assert.equal(profAfterWin.collection.stardust, 2, 'fetchProfile after returning home must preserve cloud-synced stardust (not reset to 0)');
+
+  // Daily puzzle must actually increment stardust (no longer fake display-only)
+  const dailyRes = await tr.settleDailyPuzzle({
+    reportedScore: 320,
+    earnedStardust: 2,
+    nickname: '方磊'
+  });
+  assert.equal(dailyRes.data.earnedStardust, 2);
+  assert.equal(dailyRes.data.collection.stardust, 4, 'Daily puzzle must add earnedStardust to actual balance');
+
+  // finishStreakLoss must actually add earnedStardust
+  const lossRes = await tr.finishStreakLoss({ earnedStardust: 1, nickname: '方磊' });
+  assert.equal(lossRes.data.earnedStardust, 1);
+  assert.equal(lossRes.data.collection.stardust, 5, 'finishStreakLoss must add earnedStardust to actual balance');
+
+  // Fixed Duo/Couple grantStardust (+2 win, +1 loss/draw) persists to cloud
+  const duoWin = await tr.grantStardust(2, { nickname: '方磊' });
+  assert.equal(duoWin.collection.stardust, 7);
+
+  // Cloud litByTheme union & 0..23 dedup protection: lighting star on theme A then syncing stale theme B preserves BOTH
+  await tr.collectionAction({ action: 'light_star', themeId: 'spring_kite', starIdx: 0 });
+  const dirtyCloudUpdate = await wxEnv.cloud.callFunction({
+    name: 'starGame',
+    data: {
+      action: 'loginOrUpdateProfile',
+      collection: {
+        stardust: 6,
+        litByTheme: { summer_firefly: [3, 3, -1, 24, 5] },
+        selectedTheme: 'default'
+      }
+    }
+  });
+  assert.equal(dirtyCloudUpdate.result.ok, true);
+  assert.deepEqual(
+    dirtyCloudUpdate.result.collection.litByTheme.spring_kite,
+    [0],
+    'Cloud union merge must preserve existing lit stars on other themes'
+  );
+  assert.deepEqual(
+    dirtyCloudUpdate.result.collection.litByTheme.summer_firefly,
+    [3, 5],
+    'Cloud must dedupe and strip out-of-range star indices (<0 or >=24)'
+  );
+
+  // 2. Full client reboot on a fresh wxEnv (empty localStorage) must recover exact cloud stardust (6) & lit stars
+  const freshWxEnv = createMockWxEnv({ cloudClient: c1, initialNickname: '方磊' });
+  const ctx = createInstrumentedContext2D();
+  const app = createWeChatApp({
+    wxEnv: freshWxEnv,
+    canvas: { width: 393, height: 851, getContext: () => ctx },
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
+  });
+  t.after(() => app.destroy());
+  await app.boot();
+
+  assert.equal(app.getDebugState().collection.stardust, 6, 'Fresh boot must hydrate exact stardust from cloud');
+  assert.deepEqual(app.getDebugState().collection.litByTheme.spring_kite, [0]);
+  assert.deepEqual(app.getDebugState().collection.litByTheme.summer_firefly, [3, 5]);
+
+  // 3. Rapid double-tap on lighting star must be locked so only 1 star is lit per concurrent gesture
+  tapRegionById(app, 'home_col');
+  await new Promise((r) => setTimeout(r, 30));
+  app.renderFrame(Date.now());
+  const lightHit = app.getHitRegions().find((r) => r.id === 'col_primary_action');
+  assert.ok(lightHit, 'Gallery primary light action should exist');
+  lightHit.onTap();
+  lightHit.onTap(); // immediate duplicate tap in same tick
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(app.getDebugState().collection.stardust, 5, 'Rapid double-tap must only deduct 1 stardust');
+  assert.deepEqual(
+    app.getDebugState().collection.litByTheme.spring_kite,
+    [0, 1],
+    'Rapid double-tap must only light 1 additional star'
+  );
+});
+
+test('Solo triangle-based stardust (ignoring bonus score inflation) and Duo Versus fixed +2/+1 stardust display', async (t) => {
+  const Engine = require('../wx-minigame/shared/engine.js');
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const c1 = hub.createClient('openid_dust_modes_1');
+  const wxEnv = createMockWxEnv({ cloudClient: c1, initialNickname: '方磊' });
+  const ctx = createInstrumentedContext2D();
+  const app = createWeChatApp({
+    wxEnv,
+    canvas: { width: 393, height: 851, getContext: () => ctx },
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
+  });
+  t.after(() => app.destroy());
+  await app.boot();
+
+  // Start solo streak and finish a real final edge while player owns 6 triangles and score is inflated to 15
+  app.startStreakMatch({ restart: true });
+  await new Promise((r) => setTimeout(r, 40));
+  const st = app.getDebugState();
+  // Keep 1 legal move left on the board, pre-populate 6 player-owned triangles and inflated score 15
+  const legal = Engine.getAllValidMoves(st.engineState).map((m) => Array.isArray(m) ? m : [m.a, m.b]);
+  assert.ok(legal.length >= 1, 'Board must have legal moves');
+  const lastMove = legal[0];
+  while (true) {
+    const rem = Engine.getAllValidMoves(st.engineState).map((m) => Array.isArray(m) ? m : [m.a, m.b]);
+    const other = rem.find((m) => !((m[0] === lastMove[0] && m[1] === lastMove[1]) || (m[0] === lastMove[1] && m[1] === lastMove[0])));
+    if (!other) break;
+    st.engineState.edges.push({ a: other[0], b: other[1], owner: 2 });
+  }
+  // Ensure lastMove does not create extra triangles by marking triangles owned as 6 cleanly
+  st.engineState.triangles = [
+    { a: 0, b: 1, c: 2, owner: 1, points: 2 },
+    { a: 1, b: 2, c: 3, owner: 1, points: 2 },
+    { a: 2, b: 3, c: 4, owner: 1, points: 2 },
+    { a: 3, b: 4, c: 5, owner: 1, points: 1 },
+    { a: 4, b: 5, c: 6, owner: 1, points: 1 },
+    { a: 5, b: 6, c: 7, owner: 1, points: 1 },
+    { a: 0, b: 2, c: 4, owner: 2, points: 1 }
+  ];
+  st.engineState.scores = { 1: 15, 2: 1 };
+  st.engineState.playerTrisCount = 6;
+  st.engineState.turn = 1;
+  st.engineState.phase = 'draw';
+  st.engineState.stepsLeft = 1;
+
+  // Tap the two endpoints of the final legal edge so the real engine ends the match and runs onMatchEnded()
+  app.tapBoardStar(lastMove[0]);
+  app.tapBoardStar(lastMove[1]);
+  await new Promise((r) => setTimeout(r, 90));
+
+  const ownedTrisAtEnd = st.engineState.triangles.filter((tr) => tr && tr.owner === 1).length;
+  const expectedDust = Math.max(1, Math.floor(ownedTrisAtEnd / 3));
+  assert.equal(
+    app.getDebugState().collection.stardust,
+    expectedDust,
+    `Solo stardust must derive from owned triangle count (${ownedTrisAtEnd} -> ${expectedDust}), not bonus-inflated score (${st.engineState.scores[1]})`
+  );
+  assert.ok(
+    expectedDust < Math.floor(st.engineState.scores[1] / 3),
+    'Test must verify score inflation does not inflate stardust'
+  );
+
+  // Wait for finale pause to finish so result modal opens
+  const waitDeadline = Date.now() + 2200;
+  while (app.getDebugState().modal !== 'result' && Date.now() < waitDeadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.equal(app.getDebugState().modal, 'result', 'Result modal should open after finale pause');
+  ctx.texts.length = 0;
+  app.renderFrame(Date.now());
+  assert.ok(
+    ctx.texts.some((txt) => String(txt).includes(`+${expectedDust} 星尘`)),
+    `Solo result modal must display exact +${expectedDust} 星尘`
+  );
+
+  tapRegionById(app, 'res_home');
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(app.getDebugState().collection.stardust, expectedDust, 'Returning to Home via refreshProfile must preserve stardust');
+});

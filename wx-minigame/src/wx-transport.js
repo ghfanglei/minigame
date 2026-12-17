@@ -40,6 +40,132 @@ function createWxTransport(opts = {}) {
     return Boolean(wxEnv && wxEnv.cloud && typeof wxEnv.cloud.callFunction === 'function');
   }
 
+  function normalizeLitList(arr) {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set();
+    for (const v of arr) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n >= 0 && n < 24) seen.add(n);
+    }
+    return Array.from(seen).sort((a, b) => a - b);
+  }
+
+  function normalizeCollection(raw) {
+    const c = (raw && typeof raw === 'object') ? raw : {};
+    const litByTheme = {};
+    if (c.litByTheme && typeof c.litByTheme === 'object') {
+      for (const k of Object.keys(c.litByTheme)) {
+        const clean = normalizeLitList(c.litByTheme[k]);
+        if (clean.length > 0) litByTheme[k] = clean;
+      }
+    }
+    const skinTrials = {};
+    if (c.skinTrials && typeof c.skinTrials === 'object') {
+      for (const k of Object.keys(c.skinTrials)) {
+        const ts = Number(c.skinTrials[k]);
+        if (Number.isFinite(ts) && ts > 0) skinTrials[k] = ts;
+      }
+    }
+    return {
+      stardust: Math.max(0, Math.floor(Number(c.stardust) || 0)),
+      litByTheme,
+      selectedTheme: typeof c.selectedTheme === 'string' && c.selectedTheme.trim() ? c.selectedTheme.trim() : 'default',
+      skinTrials
+    };
+  }
+
+  function unionLitByTheme(a, b) {
+    const out = {};
+    const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+    for (const k of keys) {
+      const merged = normalizeLitList([...((a && a[k]) || []), ...((b && b[k]) || [])]);
+      if (merged.length > 0) out[k] = merged;
+    }
+    return out;
+  }
+
+  let localCollectionWriteSeq = 0;
+
+  async function reconcileCloudCollection(cloudRaw, fallbackUser, fallbackHonors) {
+    const cloudCol = normalizeCollection(cloudRaw);
+    const localProf = loadLocal(LOCAL_PROFILE_KEY, null);
+    if (localProf && localProf._collectionDirty && localProf.collection) {
+      const localCol = normalizeCollection(localProf.collection);
+      const mergedCol = {
+        stardust: Math.max(localCol.stardust, cloudCol.stardust),
+        litByTheme: unionLitByTheme(cloudCol.litByTheme, localCol.litByTheme),
+        selectedTheme: localCol.selectedTheme !== 'default' ? localCol.selectedTheme : cloudCol.selectedTheme,
+        skinTrials: Object.assign({}, cloudCol.skinTrials, localCol.skinTrials)
+      };
+      const writeSeq = ++localCollectionWriteSeq;
+      const nextProf = {
+        user: fallbackUser || localProf.user || { userId: 'wx_local_guest', nickname: '星旅人' },
+        collection: mergedCol,
+        honors: fallbackHonors || localProf.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
+        _collectionDirty: true
+      };
+      saveLocal(LOCAL_PROFILE_KEY, nextProf);
+      if (hasCloud()) {
+        const pushRes = await callCloud('loginOrUpdateProfile', { collection: mergedCol });
+        if (pushRes.networkOk && pushRes.ok && pushRes.data && pushRes.data.collection && writeSeq === localCollectionWriteSeq) {
+          nextProf.collection = normalizeCollection(pushRes.data.collection);
+          nextProf._collectionDirty = false;
+          saveLocal(LOCAL_PROFILE_KEY, nextProf);
+          return nextProf.collection;
+        }
+      }
+      return mergedCol;
+    }
+    const nextProf = {
+      user: fallbackUser || (localProf && localProf.user) || { userId: 'wx_local_guest', nickname: '星旅人' },
+      collection: cloudCol,
+      honors: fallbackHonors || (localProf && localProf.honors) || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
+      _collectionDirty: false
+    };
+    saveLocal(LOCAL_PROFILE_KEY, nextProf);
+    return cloudCol;
+  }
+
+  async function addStardustAndSync(delta, nick = '') {
+    const add = Math.max(0, Math.floor(Number(delta) || 0));
+    const prof = loadLocal(LOCAL_PROFILE_KEY, {
+      user: { userId: 'wx_local_guest', nickname: nick || '星旅人' },
+      collection: normalizeCollection(null),
+      honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
+    });
+    const col = normalizeCollection(prof.collection);
+    if (add > 0) {
+      col.stardust += add;
+    }
+    const writeSeq = ++localCollectionWriteSeq;
+    prof.collection = col;
+    if (add > 0) {
+      prof._collectionDirty = true;
+    }
+    saveLocal(LOCAL_PROFILE_KEY, prof);
+
+    if (add > 0 && hasCloud()) {
+      const r = await callCloud('loginOrUpdateProfile', { collection: col });
+      if (r.networkOk && r.ok && r.data && r.data.collection) {
+        const cloudCol = normalizeCollection(r.data.collection);
+        if (writeSeq === localCollectionWriteSeq) {
+          prof.collection = cloudCol;
+          prof._collectionDirty = false;
+          saveLocal(LOCAL_PROFILE_KEY, prof);
+          return cloudCol;
+        }
+        // Another local collection write happened while awaiting: preserve newer local stardust & union litByTheme
+        const latestProf = loadLocal(LOCAL_PROFILE_KEY, prof);
+        const latestCol = normalizeCollection(latestProf.collection);
+        latestCol.litByTheme = unionLitByTheme(cloudCol.litByTheme, latestCol.litByTheme);
+        latestProf.collection = latestCol;
+        saveLocal(LOCAL_PROFILE_KEY, latestProf);
+        return latestCol;
+      }
+    }
+    return col;
+  }
+
   function callCloud(action, payload = {}) {
     if (!hasCloud()) {
       return Promise.resolve({ networkOk: false, ok: false, data: null, error: 'cloud_unavailable' });
@@ -87,20 +213,20 @@ function createWxTransport(opts = {}) {
     });
     const localRun = loadLocal(LOCAL_STREAK_KEY, null);
     if (r.networkOk && r.ok && r.data) {
-      const merged = {
-        user: r.data.user || { userId: r.data.openid, openid: r.data.openid, nickname: payload.nickname || '星旅人' },
-        collection: r.data.collection || { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
-        honors: r.data.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
-      };
-      saveLocal(LOCAL_PROFILE_KEY, merged);
+      const userObj = r.data.user || { userId: r.data.openid, openid: r.data.openid, nickname: payload.nickname || '星旅人' };
+      const honorsObj = r.data.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null };
+      const syncedCol = await reconcileCloudCollection(r.data.collection, userObj, honorsObj);
       return Object.assign({}, r.data, {
+        user: userObj,
+        collection: syncedCol,
+        honors: honorsObj,
         activeRun: localRun && localRun.isActive ? localRun : null
       });
     }
 
     const localProf = loadLocal(LOCAL_PROFILE_KEY, {
       user: { userId: payload.fallbackUserId || 'wx_local_guest', nickname: payload.nickname || '星旅人' },
-      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      collection: normalizeCollection(null),
       honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
     });
     return {
@@ -108,7 +234,7 @@ function createWxTransport(opts = {}) {
       userId: localProf.user.userId,
       isLocalFallback: true,
       user: localProf.user,
-      collection: localProf.collection,
+      collection: normalizeCollection(localProf.collection),
       activeRun: localRun && localRun.isActive ? localRun : null,
       honors: localProf.honors
     };
@@ -118,16 +244,25 @@ function createWxTransport(opts = {}) {
     const r = await callCloud('loginOrUpdateProfile', {});
     const localRun = loadLocal(LOCAL_STREAK_KEY, null);
     if (r.networkOk && r.ok && r.data) {
+      const userObj = r.data.user || { userId, nickname: '星旅人' };
+      const honorsObj = r.data.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null };
+      const syncedCol = await reconcileCloudCollection(r.data.collection, userObj, honorsObj);
       return Object.assign({}, r.data, {
+        user: userObj,
+        collection: syncedCol,
+        honors: honorsObj,
         activeRun: localRun && localRun.isActive ? localRun : null
       });
     }
     const localProf = loadLocal(LOCAL_PROFILE_KEY, {
       user: { userId, nickname: '星旅人' },
-      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      collection: normalizeCollection(null),
       honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
     });
-    return Object.assign({}, localProf, { activeRun: localRun && localRun.isActive ? localRun : null });
+    return Object.assign({}, localProf, {
+      collection: normalizeCollection(localProf.collection),
+      activeRun: localRun && localRun.isActive ? localRun : null
+    });
   }
 
   async function updateNickname(userId, nickname) {
@@ -268,18 +403,7 @@ function createWxTransport(opts = {}) {
     const nextTotal = (run ? run.totalScore : 0) + verifiedScore;
     const todayBjtKey = Adapter ? Adapter.getBjtDateKey() : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
     const nick = payload.nickname || '';
-    const addLocalStardust = (delta) => {
-      const add = Math.max(0, Math.floor(Number(delta) || 0));
-      const prof = loadLocal(LOCAL_PROFILE_KEY, {
-        user: { userId: 'wx_local_guest', nickname: nick || '星旅人' },
-        collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
-        honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
-      });
-      if (!prof.collection) prof.collection = { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} };
-      prof.collection.stardust = Math.max(0, Number(prof.collection.stardust) || 0) + add;
-      saveLocal(LOCAL_PROFILE_KEY, prof);
-      return prof.collection;
-    };
+    const addLocalStardust = (delta) => addStardustAndSync(delta, nick);
     const submitToLeaderboards = async (scoreVal, stageVal) => {
       if (!(scoreVal > 0) || !hasCloud()) return;
       await Promise.all([
@@ -297,8 +421,8 @@ function createWxTransport(opts = {}) {
       run.pendingLossScore = 0;
       run.snapshot = null;
       saveLocal(LOCAL_STREAK_KEY, run);
-      const earnedDustWin = Math.max(1, Number(payload.earnedStardust) || 1);
-      const updatedColWin = addLocalStardust(earnedDustWin);
+      const earnedDustWin = Math.max(1, Math.floor(Number(payload.earnedStardust) || 1));
+      const updatedColWin = await addLocalStardust(earnedDustWin);
       await submitToLeaderboards(nextTotal, run.stageNum - 1);
       return {
         ok: true,
@@ -337,8 +461,8 @@ function createWxTransport(opts = {}) {
       run.pendingLossScore = 0;
       saveLocal(LOCAL_STREAK_KEY, run);
     }
-    const earnedDustLoss = Math.max(1, Number(payload.earnedStardust) || 1);
-    const updatedColLoss = addLocalStardust(earnedDustLoss);
+    const earnedDustLoss = Math.max(1, Math.floor(Number(payload.earnedStardust) || 1));
+    const updatedColLoss = await addLocalStardust(earnedDustLoss);
     await submitToLeaderboards(nextTotal, run ? run.stageNum : 1);
     return {
       ok: true,
@@ -354,7 +478,7 @@ function createWxTransport(opts = {}) {
     };
   }
 
-  async function finishStreakLoss() {
+  async function finishStreakLoss(payload = {}) {
     const run = loadLocal(LOCAL_STREAK_KEY, null);
     const pendingStageScore = run ? (Number(run.pendingLossScore) || 0) : 0;
     const totalScore = run ? ((Number(run.totalScore) || 0) + pendingStageScore) : 0;
@@ -364,13 +488,25 @@ function createWxTransport(opts = {}) {
       run.pendingLossScore = 0;
       saveLocal(LOCAL_STREAK_KEY, run);
     }
+    const earnedDust = Math.max(1, Math.floor(Number(payload.earnedStardust) || 1));
+    const updatedCol = await addStardustAndSync(earnedDust, payload.nickname || '');
     if (totalScore > 0 && hasCloud()) {
       const todayBjtKey = Adapter ? Adapter.getBjtDateKey() : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
       const stg = run ? run.stageNum : 1;
-      submitScore({ score: totalScore, type: 'daily', periodKey: todayBjtKey, stageNum: stg }).catch(() => {});
-      submitScore({ score: totalScore, type: 'weekly', stageNum: stg }).catch(() => {});
+      submitScore({ score: totalScore, type: 'daily', periodKey: todayBjtKey, stageNum: stg, nickname: payload.nickname || '' }).catch(() => {});
+      submitScore({ score: totalScore, type: 'weekly', stageNum: stg, nickname: payload.nickname || '' }).catch(() => {});
     }
-    return { ok: true, data: { valid: true, won: false, verifiedScore: pendingStageScore, totalScore, earnedStardust: 0 } };
+    return {
+      ok: true,
+      data: {
+        valid: true,
+        won: false,
+        verifiedScore: pendingStageScore,
+        totalScore,
+        earnedStardust: earnedDust,
+        collection: updatedCol
+      }
+    };
   }
 
   async function fetchDailyPuzzle() {
@@ -416,6 +552,9 @@ function createWxTransport(opts = {}) {
       }
     }
 
+    const earnedDailyDust = Math.max(1, Math.floor(Number(payload.earnedStardust) || 1));
+    const updatedDailyCol = await addStardustAndSync(earnedDailyDust, payload.nickname || '');
+
     return {
       ok: true,
       data: {
@@ -425,30 +564,36 @@ function createWxTransport(opts = {}) {
         freeUsed: cur.freeUsed,
         extraUsed: cur.extraUsed,
         beatPercent,
-        earnedStardust: 1
+        earnedStardust: earnedDailyDust,
+        collection: updatedDailyCol
       }
     };
   }
 
   async function fetchCollection() {
     const prof = loadLocal(LOCAL_PROFILE_KEY, {
-      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} }
+      collection: normalizeCollection(null)
     });
-    return prof.collection;
+    return normalizeCollection(prof.collection);
+  }
+
+  async function grantStardust(amount, opts = {}) {
+    const add = Math.max(0, Math.floor(Number(amount) || 0));
+    if (add <= 0) {
+      const curCol = await fetchCollection();
+      return { ok: true, earnedStardust: 0, collection: curCol };
+    }
+    const updatedCol = await addStardustAndSync(add, opts.nickname || '');
+    return { ok: true, earnedStardust: add, collection: updatedCol };
   }
 
   async function collectionAction(payload = {}) {
     const prof = loadLocal(LOCAL_PROFILE_KEY, {
       user: { userId: 'wx_local_guest', nickname: '星旅人' },
-      collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
+      collection: normalizeCollection(null),
       honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null }
     });
-    const col = Object.assign(
-      { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
-      prof.collection || {}
-    );
-    col.litByTheme = Object.assign({}, col.litByTheme || {});
-    col.skinTrials = Object.assign({}, col.skinTrials || {});
+    const col = normalizeCollection(prof.collection);
 
     if (payload.action === 'select_theme' && payload.themeId) {
       col.selectedTheme = String(payload.themeId);
@@ -456,23 +601,41 @@ function createWxTransport(opts = {}) {
       col.selectedTheme = String(payload.themeId);
       col.skinTrials[payload.themeId] = Date.now() + 24 * 3600 * 1000;
     } else if (payload.action === 'light_star' && payload.themeId && Number.isInteger(payload.starIdx)) {
-      const lit = Array.isArray(col.litByTheme[payload.themeId]) ? col.litByTheme[payload.themeId].slice() : [];
-      if (!lit.includes(payload.starIdx) && (col.stardust || 0) >= 1) {
-        col.stardust = Math.max(0, (col.stardust || 0) - 1);
-        lit.push(payload.starIdx);
-        lit.sort((a, b) => a - b);
-        col.litByTheme[payload.themeId] = lit;
+      if (payload.starIdx < 0 || payload.starIdx >= 24) {
+        return { ok: false, error: 'invalid_star_idx', data: { ok: false, collection: col } };
       }
-    } else if (payload.action === 'double_stardust') {
-      col.stardust = (col.stardust || 0) + Math.max(0, Math.floor(Number(payload.amount) || 0));
+      const lit = normalizeLitList(col.litByTheme[payload.themeId]);
+      if (lit.includes(payload.starIdx)) {
+        return { ok: false, error: 'already_lit', data: { ok: false, collection: col } };
+      }
+      if (col.stardust < 1) {
+        return { ok: false, error: 'insufficient_stardust', data: { ok: false, collection: col } };
+      }
+      col.stardust = Math.max(0, col.stardust - 1);
+      lit.push(payload.starIdx);
+      lit.sort((a, b) => a - b);
+      col.litByTheme[payload.themeId] = lit;
+    } else if (payload.action === 'double_stardust' || payload.action === 'grant_stardust') {
+      col.stardust += Math.max(0, Math.floor(Number(payload.amount) || 0));
     } else if (payload.collection && typeof payload.collection === 'object') {
-      Object.assign(col, payload.collection);
+      const merged = normalizeCollection(Object.assign({}, col, payload.collection));
+      merged.litByTheme = unionLitByTheme(col.litByTheme, merged.litByTheme);
+      Object.assign(col, merged);
     }
 
+    const writeSeq = ++localCollectionWriteSeq;
     prof.collection = col;
+    prof._collectionDirty = true;
     saveLocal(LOCAL_PROFILE_KEY, prof);
     if (hasCloud()) {
-      callCloud('loginOrUpdateProfile', { collection: col }).catch(() => {});
+      const r = await callCloud('loginOrUpdateProfile', { collection: col });
+      if (r.networkOk && r.ok && r.data && r.data.collection && writeSeq === localCollectionWriteSeq) {
+        const synced = normalizeCollection(r.data.collection);
+        prof.collection = synced;
+        prof._collectionDirty = false;
+        saveLocal(LOCAL_PROFILE_KEY, prof);
+        return { ok: true, data: { ok: true, collection: synced } };
+      }
     }
     return { ok: true, data: { ok: true, collection: col } };
   }
@@ -517,6 +680,7 @@ function createWxTransport(opts = {}) {
     settleDailyPuzzle,
     fetchLeaderboard,
     fetchCollection,
+    grantStardust,
     collectionAction,
     sendEvents
   };
