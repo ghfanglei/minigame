@@ -323,3 +323,51 @@ test('starGame cloud function: msgSecCheck rejects unsafe nickname and blocks ro
   assert.equal(created.ok, true);
   assert.equal(created.room.seats[0].name, '观星旅人');
 });
+
+test('starGame cloud function: leaderboard assigns distinct per-openid default nicknames and backfills real WeChat nicknames', async () => {
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const cFang = hub.createClient('openid_fang_001');
+  const cA = hub.createClient('openid_anon_alpha');
+  const cB = hub.createClient('openid_anon_beta');
+
+  await cFang.call({ action: 'loginOrUpdateProfile', nickname: '方磊' });
+  await cFang.call({ action: 'submitScore', type: 'weekly', score: 3250, stageNum: 5 });
+
+  // Simulate legacy scores rows stored with identical generic '星旅人'
+  await cA.call({ action: 'submitScore', type: 'weekly', score: 500, stageNum: 2, nickname: '星旅人' });
+  await cB.call({ action: 'submitScore', type: 'weekly', score: 400, stageNum: 1, nickname: '星旅人' });
+
+  // Force raw DB rows to legacy literal '星旅人' to verify instant healing of existing data
+  const scoresCol = hub.db.collection('scores');
+  const rawDocs = await scoresCol.where({ type: 'weekly' }).get();
+  for (const d of rawDocs.data || []) {
+    if (d.openid === 'openid_anon_alpha' || d.openid === 'openid_anon_beta') {
+      await scoresCol.doc(d._id).update({ data: { nickname: '星旅人' } });
+    }
+  }
+
+  const lb1 = await cFang.call({ action: 'getLeaderboard', type: 'weekly', limit: 20 });
+  assert.equal(lb1.ok, true);
+  assert.equal(lb1.top.length, 3);
+  assert.equal(lb1.top[0].nickname, '方磊');
+  assert.notEqual(lb1.top[1].nickname, '星旅人', 'Unauthenticated player 2 must not show generic 星旅人');
+  assert.notEqual(lb1.top[2].nickname, '星旅人', 'Unauthenticated player 3 must not show generic 星旅人');
+  assert.notEqual(lb1.top[1].nickname, lb1.top[2].nickname, 'Distinct openids must get distinct default starry names');
+  assert.match(lb1.top[1].nickname, /^星旅·/);
+  assert.match(lb1.top[2].nickname, /^星旅·/);
+
+  // Deterministic across repeated reads
+  const lb1Repeat = await cFang.call({ action: 'getLeaderboard', type: 'weekly', limit: 20 });
+  assert.equal(lb1Repeat.top[1].nickname, lb1.top[1].nickname);
+  assert.equal(lb1Repeat.top[2].nickname, lb1.top[2].nickname);
+
+  // When player 2 authorizes their real WeChat nickname, both users and all scores backfill immediately!
+  const upA = await cA.call({ action: 'loginOrUpdateProfile', nickname: '陈小星' });
+  assert.equal(upA.ok, true);
+  assert.equal(upA.user.nickname, '陈小星');
+
+  const lb2 = await cFang.call({ action: 'getLeaderboard', type: 'weekly', limit: 20 });
+  assert.equal(lb2.top[0].nickname, '方磊');
+  assert.equal(lb2.top[1].nickname, '陈小星', 'Real WeChat nickname must replace placeholder across leaderboard');
+  assert.equal(lb2.top[2].nickname, lb1.top[2].nickname);
+});

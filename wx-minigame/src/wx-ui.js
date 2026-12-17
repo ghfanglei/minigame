@@ -542,12 +542,18 @@ function drawDiePips(ctx, cx, cy, size, value, color) {
   ctx.restore();
 }
 
+const DICE_ANIM_TIMING = {
+  rollMs: 880,
+  settleMs: 380,
+  holdMs: 560
+};
+
 function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
   if (!anim) return;
   const elapsed = now - anim.startedAt;
-  const rollMs = Number(anim.rollMs) > 0 ? Number(anim.rollMs) : 360;
-  const settleMs = Number(anim.settleMs) > 0 ? Number(anim.settleMs) : 240;
-  const holdMs = Number(anim.holdMs) > 0 ? Number(anim.holdMs) : 340;
+  const rollMs = Number(anim.rollMs) > 0 ? Number(anim.rollMs) : DICE_ANIM_TIMING.rollMs;
+  const settleMs = Number(anim.settleMs) > 0 ? Number(anim.settleMs) : DICE_ANIM_TIMING.settleMs;
+  const holdMs = Number(anim.holdMs) > 0 ? Number(anim.holdMs) : DICE_ANIM_TIMING.holdMs;
   const isPending = Boolean(anim.pending || !(anim.value > 0));
   const settleStart = anim.settledAt != null ? Math.max(anim.startedAt + rollMs, anim.settledAt) : (anim.startedAt + rollMs);
   const totalEnd = settleStart + settleMs + holdMs;
@@ -561,62 +567,144 @@ function drawRollingDieOverlay(ctx, cx, cy, anim, now, isNight) {
     ? (isNight ? '#F4E8C1' : '#C78A3B')
     : (isNight ? '#9CC4E4' : '#5E86A6');
   const cardFill = isNight ? '#243040' : '#FBF7EF';
+  const cardBorder = isPlayer
+    ? (isNight ? 'rgba(244, 232, 193, 0.48)' : 'rgba(199, 138, 59, 0.42)')
+    : (isNight ? 'rgba(156, 196, 228, 0.45)' : 'rgba(94, 134, 166, 0.40)');
 
+  const seed = Number(anim.seed) || 7;
+  const dir = (seed & 1) ? 1 : -1;
+  let offsetX = 0;
   let jumpY = 0;
   let angle = 0;
-  let scale = 1;
+  let scaleX = 1;
+  let scaleY = 1;
   let alpha = 1;
+  let settleRingP = -1;
   let shownValue = anim.value || 1;
   const inRollPhase = isPending || now < settleStart;
 
   if (inRollPhase) {
-    const cycleP = (elapsed % rollMs) / rollMs;
-    jumpY = -Math.sin(cycleP * Math.PI) * 52;
-    angle = (elapsed / rollMs) * Math.PI * 2.2;
-    scale = 0.88 + Math.sin(cycleP * Math.PI) * 0.22;
-    const tick = Math.floor(elapsed / 58);
-    shownValue = ((tick * 5 + (anim.seed || 7)) % 6) + 1;
+    const rollSpan = Math.max(1, settleStart - anim.startedAt);
+    const overPending = isPending && elapsed > rollMs * 0.85;
+    if (!overPending) {
+      const u = Math.max(0, Math.min(1, elapsed / (isPending ? rollMs : rollSpan)));
+      // Physically damped 3-bounce parabolic gravity trajectory
+      if (u < 0.48) {
+        const t = u / 0.48;
+        jumpY = -66 * (4 * t * (1 - t));
+      } else if (u < 0.78) {
+        const t = (u - 0.48) / 0.30;
+        jumpY = -28 * (4 * t * (1 - t));
+      } else {
+        const t = (u - 0.78) / 0.22;
+        jumpY = -9 * (4 * t * (1 - t));
+      }
+      // Friction-decelerating horizontal glide into center
+      offsetX = -dir * 32 * Math.pow(1 - u, 2.2);
+      // Angular velocity decays smoothly to upright (multiple of 2*PI) at landing
+      angle = dir * Math.PI * 4 * (1 - Math.pow(1 - u, 2.6));
+      // Perspective lift while airborne + subtle squash at bounce contacts
+      const lift = 1 + Math.min(0.16, (-jumpY / 66) * 0.15);
+      const impact1 = Math.exp(-Math.pow((u - 0.48) / 0.042, 2));
+      const impact2 = Math.exp(-Math.pow((u - 0.78) / 0.042, 2)) * 0.6;
+      const squash = Math.max(impact1, impact2);
+      scaleX = lift * (1 + squash * 0.075);
+      scaleY = lift * (1 - squash * 0.065);
+      // Decelerating pip-face flips (fast at toss, slowing visibly before final face)
+      const flipStep = Math.floor(8.5 * (1 - Math.pow(1 - u, 2.2)));
+      if (!isPending && u >= 0.90 && anim.value > 0) {
+        shownValue = anim.value;
+      } else {
+        shownValue = ((flipStep * 5 + seed) % 6) + 1;
+      }
+    } else {
+      // Waiting on slow network response: gentle continuous low roll
+      const extraElapsed = elapsed - rollMs * 0.85;
+      const extraT = (extraElapsed % 420) / 420;
+      jumpY = -18 * (4 * extraT * (1 - extraT));
+      offsetX = Math.sin(extraElapsed * 0.008) * 5 * dir;
+      angle = dir * (Math.PI * 3.8 + (extraElapsed / 420) * Math.PI * 1.2);
+      const lift = 1 + (-jumpY / 66) * 0.12;
+      scaleX = lift;
+      scaleY = lift;
+      const tick = Math.floor(extraElapsed / 130);
+      shownValue = ((tick * 5 + seed + 3) % 6) + 1;
+    }
   } else if (now < settleStart + settleMs) {
-    const q = (now - settleStart) / settleMs;
-    jumpY = -Math.sin(q * Math.PI) * 14 * (1 - q);
-    angle = (1 - q) * 0.16;
-    scale = 1 + Math.sin(q * Math.PI) * 0.18;
+    const q = Math.max(0, Math.min(1, (now - settleStart) / settleMs));
+    const damp = Math.pow(1 - q, 2);
+    // Damped landing micro-rocking and elastic rest
+    jumpY = -Math.sin(q * Math.PI) * 3.5 * damp;
+    angle = dir * Math.sin(q * Math.PI * 2.2) * 0.14 * damp;
+    const squash = Math.sin(q * Math.PI * 2) * 0.065 * damp;
+    scaleX = 1 + squash;
+    scaleY = 1 - squash;
     shownValue = anim.value;
+    if (q < 0.78) settleRingP = q / 0.78;
   } else {
-    const r = (now - settleStart - settleMs) / holdMs;
-    alpha = r > 0.52 ? Math.max(0, 1 - (r - 0.52) / 0.48) : 1;
+    const r = Math.max(0, Math.min(1, (now - settleStart - settleMs) / holdMs));
+    alpha = r > 0.60 ? Math.max(0, 1 - (r - 0.60) / 0.40) : 1;
     shownValue = anim.value;
   }
 
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // Ground shadow
-  const shadowScale = Math.max(0.45, 1 + jumpY / 110);
-  ctx.fillStyle = isNight ? 'rgba(0,0,0,0.45)' : 'rgba(74, 64, 54, 0.22)';
+  // Ground shadow follows die horizontal glide and shrinks as die rises
+  const shadowScale = Math.max(0.42, 1 + jumpY / 105);
+  const shadowAlpha = isNight ? (0.46 * shadowScale) : (0.24 * shadowScale);
+  ctx.fillStyle = isNight
+    ? `rgba(0, 0, 0, ${shadowAlpha.toFixed(3)})`
+    : `rgba(74, 64, 54, ${shadowAlpha.toFixed(3)})`;
   ctx.beginPath();
-  ctx.ellipse(cx, cy + 34, 28 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + offsetX, cy + 34, 28 * shadowScale, 8 * shadowScale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // 3D-feel tumbling die body
+  // Subtle landing shimmer ring once die settles
+  if (settleRingP >= 0) {
+    const ringEase = 1 - Math.pow(1 - settleRingP, 2.5);
+    const ringR = 26 + ringEase * 24;
+    ctx.save();
+    ctx.globalAlpha = alpha * (1 - settleRingP) * 0.55;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.6 * (1 - settleRingP * 0.5);
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Tactile tumbling die body
   const dieSize = 58;
   ctx.save();
-  ctx.translate(cx, cy + jumpY);
+  ctx.translate(cx + offsetX, cy + jumpY);
   ctx.rotate(angle);
-  ctx.scale(scale, scale);
+  ctx.scale(scaleX, scaleY);
 
   roundRectPath(ctx, -dieSize / 2, -dieSize / 2, dieSize, dieSize, 14);
   ctx.fillStyle = cardFill;
   ctx.fill();
+  ctx.strokeStyle = cardBorder;
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Subtle inner rim highlight to accentuate tumble angle
+  roundRectPath(ctx, -dieSize / 2 + 2.5, -dieSize / 2 + 2.5, dieSize - 5, dieSize - 5, 11.5);
+  ctx.strokeStyle = isNight ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 255, 255, 0.65)';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
 
   drawDiePips(ctx, 0, 0, dieSize - 10, shownValue, accent);
   ctx.restore();
 
   // Label pill once settled (or rolling)
   const label = inRollPhase
-    ? (isPlayer ? '摇步数中…' : `${rollerName} 摇步数中…`)
-    : (isPlayer ? `你摇出 ${anim.value} 步` : `${rollerName} 摇出 ${anim.value} 步`);
-  drawPill(ctx, cx - 64, cy + 48, 128, 28, label, {
+    ? (isPlayer ? (anim.viaShake ? '摇一摇掷骰中…' : '摇步数中…') : `${rollerName} 摇步数中…`)
+    : (anim.skipped
+      ? (isPlayer ? `摇出 ${anim.value} 步 · 跳过` : `${rollerName} 摇出 ${anim.value} 步 · 跳过`)
+      : (isPlayer ? `你摇出 ${anim.value} 步` : `${rollerName} 摇出 ${anim.value} 步`));
+  const pillW = Math.max(128, Math.min(184, label.length * 13 + 32));
+  drawPill(ctx, cx - pillW / 2, cy + 48, pillW, 28, label, {
     isNight,
     radius: 14,
     shadow: true,
@@ -1001,6 +1089,7 @@ module.exports = {
   drawLuggageTag,
   drawDashedStar,
   drawDiePips,
+  DICE_ANIM_TIMING,
   drawRollingDieOverlay,
   drawToast,
   HitRegistry

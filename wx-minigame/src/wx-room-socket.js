@@ -361,6 +361,85 @@ function createWxRoomSocket({
     return res;
   }
 
+  async function startRandomMatch(name, opts = {}) {
+    const previousRoomId = opts.previousRoomId || currentRoomId || undefined;
+    closeWatcher();
+    inRoom = true;
+    currentRoomId = null;
+    currentCode = null;
+    lastVersion = 0;
+    emitStatus('connecting');
+
+    const res = await callCloud('startRandomMatch', {
+      nickname: resolvePlayerName(name),
+      previousRoomId,
+      presetKey: 'classic',
+      roomMode: 'versus',
+      seed: opts.seed !== undefined ? opts.seed : undefined
+    });
+    if (!res || !res.ok || !res.room) {
+      inRoom = false;
+      emitStatus('error');
+      emitError((res && res.error) || 'start_random_match_failed');
+      return res;
+    }
+    if (res.openid) currentOpenid = res.openid;
+    currentRoomId = res.roomId || res.ticketRoomId || res.room._id || null;
+    currentCode = String(res.room.code || '').trim().toUpperCase();
+    deliverRoomState(res.room, { mySeat: res.mySeat, force: true });
+    if (currentRoomId) startWatch(currentRoomId);
+    return res;
+  }
+
+  async function pollRandomMatch(opts = {}) {
+    const ticketRoomId = opts.ticketRoomId || currentRoomId;
+    if (!ticketRoomId) return { ok: false, error: 'match_ticket_expired' };
+    const res = await callCloud('pollRandomMatch', {
+      ticketRoomId,
+      allowAiFallback: opts.allowAiFallback !== undefined ? opts.allowAiFallback : true,
+      seed: opts.seed !== undefined ? opts.seed : undefined
+    });
+    if (res && res.ok && res.matched && res.room) {
+      if (res.openid) currentOpenid = res.openid;
+      const nextRoomId = res.roomId || res.room._id || ticketRoomId;
+      const switched = nextRoomId && nextRoomId !== currentRoomId;
+      if (switched) {
+        closeWatcher();
+        lastVersion = 0;
+      }
+      currentRoomId = nextRoomId;
+      currentCode = String(res.room.code || currentCode || '').trim().toUpperCase();
+      inRoom = true;
+      deliverRoomState(res.room, { mySeat: res.mySeat, force: true });
+      if (currentRoomId && (!watcher || watchedRoomId !== currentRoomId || !watcherOpen)) {
+        startWatch(currentRoomId);
+      }
+    }
+    return res;
+  }
+
+  async function cancelRandomMatch(ticketRoomId) {
+    const targetId = ticketRoomId || currentRoomId;
+    if (!targetId) {
+      close();
+      return { ok: true, cancelled: true };
+    }
+    const res = await callCloud('cancelRandomMatch', { ticketRoomId: targetId });
+    if (res && res.ok && res.matched && res.room) {
+      if (res.openid) currentOpenid = res.openid;
+      currentRoomId = res.roomId || res.room._id || targetId;
+      currentCode = String(res.room.code || currentCode || '').trim().toUpperCase();
+      inRoom = true;
+      deliverRoomState(res.room, { mySeat: res.mySeat, force: true });
+      if (currentRoomId && (!watcher || watchedRoomId !== currentRoomId || !watcherOpen)) {
+        startWatch(currentRoomId);
+      }
+      return res;
+    }
+    close();
+    return res || { ok: true, cancelled: true };
+  }
+
   async function startMatch(seed, presetKey, roomMode) {
     if (!currentRoomId && !currentCode) return { ok: false, error: 'room_not_found' };
     const payload = {
@@ -457,6 +536,9 @@ function createWxRoomSocket({
     getLastVersion: () => lastVersion,
     createRoom,
     joinRoom,
+    startRandomMatch,
+    pollRandomMatch,
+    cancelRandomMatch,
     setSeatAI,
     updateName,
     updateRoomConfig,

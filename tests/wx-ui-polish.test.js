@@ -117,7 +117,17 @@ function createMockWxEnv(opts = {}) {
     getLaunchOptionsSync() { return { query: {} }; },
     login(o = {}) { if (typeof o.success === 'function') o.success({ code: 'test_code' }); },
     createUserInfoButton(cfg) {
-      const btn = { cfg, shown: false, destroyed: false, show() { this.shown = true; }, hide() { this.shown = false; }, destroy() { this.destroyed = true; }, onTap() {} };
+      const btn = {
+        cfg,
+        shown: false,
+        destroyed: false,
+        _tapCb: null,
+        show() { this.shown = true; },
+        hide() { this.shown = false; },
+        destroy() { this.destroyed = true; },
+        onTap(cb) { this._tapCb = cb; },
+        triggerTap(res) { if (typeof this._tapCb === 'function') this._tapCb(res); }
+      };
       createdButtons.push(btn);
       return btn;
     },
@@ -451,4 +461,54 @@ test('Collection & Journal: dual tabs, stardust lighting -> 24-star celebration 
   tapRegionById(app, 'col_journal_delete');
   assert.equal(modalPrompted, true, 'Deleting journal entry should prompt confirmation modal');
   assert.equal(app.getDebugState().journalEntries.length, 0, 'Deleting journal entry should remove it from list');
+});
+
+test('WeChat nickname association: unlinked user gets non-blocking UserInfoButton on home leaderboard entry and syncs real WeChat name', async (t) => {
+  const hub = createMockCloudHub({ initialNow: 1_700_000_000_000 });
+  const cNew = hub.createClient('openid_new_wx_nick_001');
+  const wxEnv = createMockWxEnv({ cloudClient: cNew });
+  const ctx = createInstrumentedContext2D();
+  const canvas = { width: 393, height: 851, getContext: () => ctx };
+
+  const app = createWeChatApp({
+    wxEnv,
+    canvas,
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
+  });
+  t.after(() => app.destroy());
+
+  await app.boot();
+  // Cloud assigns a distinct placeholder starry name (not generic 星旅人), still treated as unlinked!
+  assert.match(app.getDebugState().nickname, /^星旅·/);
+
+  app.renderFrame(Date.now());
+  assert.equal(wxEnv.createdButtons.length, 1, 'Unlinked player on home screen should get seamless UserInfoButton over 星光榜');
+
+  // Simulate user tapping 星光榜 and granting WeChat real nickname '苏晚晴'
+  wxEnv.createdButtons[0].triggerTap({ userInfo: { nickName: '苏晚晴' } });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(app.getDebugState().nickname, '苏晚晴', 'Real WeChat nickname should be saved immediately');
+  assert.equal(app.getDebugState().modal, 'leaderboard', 'Tapping 星光榜 auth overlay should seamlessly open leaderboard');
+
+  // After real nickname is linked, no further UserInfoButton should be created
+  const countAfterSync = wxEnv.createdButtons.length;
+  app.renderFrame(Date.now());
+  assert.equal(wxEnv.createdButtons.length, countAfterSync, 'Must not recreate UserInfoButton once real WeChat nickname is synced');
+
+  // Also test declining on Home 星光榜: must still open leaderboard without forcing keyboard popup
+  const cDecline = hub.createClient('openid_new_wx_nick_002');
+  const wxEnv2 = createMockWxEnv({ cloudClient: cDecline });
+  const app2 = createWeChatApp({
+    wxEnv: wxEnv2,
+    canvas: { width: 393, height: 851, getContext: () => createInstrumentedContext2D() },
+    config: { CLOUD_ENV_ID: 'test-env', CLOUD_FUNCTION_NAME: 'starGame', ENABLE_WX_LOGIN: true }
+  });
+  t.after(() => app2.destroy());
+  await app2.boot();
+  app2.renderFrame(Date.now());
+  assert.equal(wxEnv2.createdButtons.length, 1);
+  wxEnv2.createdButtons[0].triggerTap({ errMsg: 'getUserInfo:fail auth deny' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(app2.getDebugState().modal, 'leaderboard', 'Declining auth on 星光榜 must still enter leaderboard cleanly');
+  assert.equal(wxEnv2.keyboardCalls.length, 0, 'Declining auth on Home 星光榜 must not force keyboard popup');
 });

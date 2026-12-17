@@ -4,7 +4,111 @@ const DefaultEngine = require('./shared/engine.js');
 
 const WAITING_ROOM_TTL_MS = 15 * 60 * 1000;
 const PLAYING_ROOM_TTL_MS = 30 * 60 * 1000;
+const MATCH_TICKET_TTL_MS = 45 * 1000;
+const MATCH_AI_FALLBACK_MS = 15 * 1000;
 const MAX_SCORE_VALUE = 999999;
+const DEFAULT_RATING = 1000;
+const MIN_RATING = 600;
+const MAX_RATING = 3000;
+
+const STAR_LEVEL_TIERS = [
+  { level: 1, minRating: 0, name: '微光初见' },
+  { level: 2, minRating: 1060, name: '浅星漫游' },
+  { level: 3, minRating: 1180, name: '星芒流转' },
+  { level: 4, minRating: 1300, name: '织星学徒' },
+  { level: 5, minRating: 1420, name: '银河流光' },
+  { level: 6, minRating: 1540, name: '恒星引路' },
+  { level: 7, minRating: 1660, name: '星云绘师' },
+  { level: 8, minRating: 1780, name: '天穹守望' },
+  { level: 9, minRating: 1900, name: '星海领航' },
+  { level: 10, minRating: 2050, name: '穹顶摘星' }
+];
+
+const MATCH_BOT_NAMES = [
+  '北落师门',
+  '织星旅人',
+  '守夜观星客',
+  '星海漫游者',
+  '银河流萤',
+  '鹿鸣星野',
+  '南十字旅人',
+  '拂晓观星师'
+];
+
+function clampRating(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_RATING;
+  return Math.max(MIN_RATING, Math.min(MAX_RATING, Math.round(n)));
+}
+
+function getLevelInfoFromRating(rawRating) {
+  const rating = clampRating(rawRating);
+  let tier = STAR_LEVEL_TIERS[0];
+  for (let i = STAR_LEVEL_TIERS.length - 1; i >= 0; i--) {
+    if (rating >= STAR_LEVEL_TIERS[i].minRating) {
+      tier = STAR_LEVEL_TIERS[i];
+      break;
+    }
+  }
+  return {
+    rating,
+    level: tier.level,
+    tierName: tier.name
+  };
+}
+
+function computeRatingFromUserDoc(userDoc) {
+  if (userDoc && Number.isFinite(Number(userDoc.rating)) && Number(userDoc.rating) > 0) {
+    return clampRating(userDoc.rating);
+  }
+  const wins = Math.max(0, Number(userDoc && userDoc.wins) || 0);
+  const bestScore = Math.max(0, Number(userDoc && userDoc.bestScore) || 0);
+  return clampRating(DEFAULT_RATING + Math.min(240, wins * 20) + Math.min(180, Math.floor(bestScore / 80)));
+}
+
+function getMatchTolerance(waitSec) {
+  const sec = Math.max(0, Number(waitSec) || 0);
+  if (sec < 8) return { maxLevelDiff: 1, maxRatingDiff: 180 };
+  if (sec < 16) return { maxLevelDiff: 2, maxRatingDiff: 360 };
+  if (sec < 25) return { maxLevelDiff: 4, maxRatingDiff: 720 };
+  return { maxLevelDiff: Infinity, maxRatingDiff: Infinity };
+}
+
+function computeAiSkillForLevel(level) {
+  const lv = Math.max(1, Math.min(10, Math.floor(Number(level) || 1)));
+  const curve = [0.76, 0.81, 0.85, 0.89, 0.92, 0.94, 0.96, 0.97, 0.98, 0.99];
+  return curve[lv - 1] || 0.82;
+}
+
+function pickMatchedBotName(seedNum) {
+  const idx = Math.abs(Math.floor(Number(seedNum) || 0)) % MATCH_BOT_NAMES.length;
+  return MATCH_BOT_NAMES[idx];
+}
+
+const STAR_MONIKER_POOL = [
+  '天枢', '天璇', '天玑', '天权', '玉衡', '开阳',
+  '瑶光', '北落', '织女', '牵牛', '天狼', '参宿',
+  '望舒', '太白', '荧惑', '辰星', '岁星', '揽月',
+  '拾星', '逐光', '牧星', '青冥', '星海', '云舟'
+];
+const DEFAULT_NICKNAME_RE = /^(微信用户|星旅人\d*|星旅[·•].+)$/;
+
+function hashOpenid32(openid) {
+  const str = String(openid || 'guest');
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function buildDistinctDefaultNickname(openid) {
+  const h = hashOpenid32(openid);
+  const starName = STAR_MONIKER_POOL[h % STAR_MONIKER_POOL.length];
+  const code = 10 + ((h >>> 8) % 90);
+  return `星旅·${starName}${code}`;
+}
 
 function sanitizeNickname(raw, fallback = '星旅人') {
   const clean = typeof raw === 'string' ? raw.trim().slice(0, 12) : '';
@@ -14,7 +118,8 @@ function sanitizeNickname(raw, fallback = '星旅人') {
 
 function isCustomNickname(raw) {
   const clean = typeof raw === 'string' ? raw.trim() : '';
-  return Boolean(clean && clean !== '微信用户' && clean !== '星旅人');
+  if (!clean) return false;
+  return !DEFAULT_NICKNAME_RE.test(clean);
 }
 
 function defaultHumanName(engine, seat) {
@@ -36,7 +141,11 @@ function createEmptySeat(seat) {
     customName: false,
     offline: false,
     wins: 0,
-    aiLevel: 0
+    aiLevel: 0,
+    rating: DEFAULT_RATING,
+    level: 1,
+    tierName: STAR_LEVEL_TIERS[0].name,
+    isMatchedBot: false
   };
 }
 
@@ -80,17 +189,24 @@ function stripDocId(doc) {
 function formatRoomForClient(doc, openid) {
   if (!doc) return null;
   const seats = Array.isArray(doc.seats)
-    ? doc.seats.map((s) => ({
-        seat: s.seat,
-        type: s.type,
-        openid: s.openid || null,
-        name: s.name || '',
-        customName: Boolean(s.customName),
-        offline: Boolean(s.offline),
-        wins: Number(s.wins) || 0,
-        aiLevel: Number(s.aiLevel) || 0,
-        isMe: Boolean(openid && s.type === 'human' && s.openid === openid)
-      }))
+    ? doc.seats.map((s) => {
+        const lvInfo = getLevelInfoFromRating(s.rating != null ? s.rating : DEFAULT_RATING);
+        return {
+          seat: s.seat,
+          type: s.type,
+          openid: s.openid || null,
+          name: s.name || '',
+          customName: Boolean(s.customName),
+          offline: Boolean(s.offline),
+          wins: Number(s.wins) || 0,
+          aiLevel: Number(s.aiLevel) || 0,
+          rating: lvInfo.rating,
+          level: Number(s.level) || lvInfo.level,
+          tierName: s.tierName || lvInfo.tierName,
+          isMatchedBot: Boolean(s.isMatchedBot),
+          isMe: Boolean(openid && s.type === 'human' && s.openid === openid)
+        };
+      })
     : [];
   const mySeatObj = openid ? seats.find((s) => s.type === 'human' && s.openid === openid) : null;
   return {
@@ -101,10 +217,14 @@ function formatRoomForClient(doc, openid) {
     maxPlayers: doc.maxPlayers,
     presetKey: doc.presetKey,
     roomMode: doc.roomMode === 'couple' ? 'couple' : 'versus',
+    isMatchmaking: Boolean(doc.isMatchmaking),
+    isRandomMatch: Boolean(doc.isRandomMatch),
+    matchStartedAt: doc.matchStartedAt || null,
     hostSeat: doc.hostSeat,
     seats,
     match: doc.match ? clonePlain(doc.match) : null,
     standings: doc.standings ? clonePlain(doc.standings) : null,
+    ratingChanges: doc.ratingChanges ? clonePlain(doc.ratingChanges) : null,
     lastEvents: Array.isArray(doc.lastEvents) ? clonePlain(doc.lastEvents) : [],
     version: Number(doc.version) || 1,
     expiresAt: doc.expiresAt || null,
@@ -208,6 +328,7 @@ function createStarGameHandler(deps = {}) {
   }
 
   async function getUserNickname(db, openid, preferred) {
+    const distinctFallback = buildDistinctDefaultNickname(openid);
     const userDoc = await safeGetDoc(db.collection('users'), openid);
     const storedNick = userDoc && isCustomNickname(userDoc.nickname) ? sanitizeNickname(userDoc.nickname) : '';
     if (isCustomNickname(preferred)) {
@@ -215,12 +336,18 @@ function createStarGameHandler(deps = {}) {
       if (cleanPref === storedNick) return cleanPref;
       const sec = await verifyTextSecurity(openid, cleanPref, 1);
       if (sec.ok) return cleanPref;
-      return storedNick || '星旅人';
+      return storedNick || distinctFallback;
     }
     if (storedNick) {
       return storedNick;
     }
-    return sanitizeNickname(preferred, '星旅人');
+    return distinctFallback;
+  }
+
+  async function getUserLevelInfo(db, openid) {
+    const userDoc = await safeGetDoc(db.collection('users'), openid);
+    const rating = computeRatingFromUserDoc(userDoc);
+    return Object.assign({ userDoc }, getLevelInfoFromRating(rating));
   }
 
   async function findActiveRoomId(db, event, now) {
@@ -306,21 +433,67 @@ function createStarGameHandler(deps = {}) {
   }
 
   async function recordRoomMatchStats(db, room, now) {
-    if (!room || !room.match || !Array.isArray(room.standings)) return;
+    if (!room || !room.match || !Array.isArray(room.standings)) return null;
     const usersCol = db.collection('users');
+    const isCouple = room.roomMode === 'couple' || Boolean(room.match.config && room.match.config.isCouple);
+    const activeSeats = (Array.isArray(room.seats) ? room.seats : []).filter((s) => s && (s.type === 'human' || s.type === 'ai'));
+    const seatRatingBefore = {};
+    const existingUsers = {};
+    for (const s of activeSeats) {
+      if (s.type === 'human' && s.openid) {
+        const doc = await safeGetDoc(usersCol, s.openid);
+        existingUsers[s.seat] = doc;
+        seatRatingBefore[s.seat] = computeRatingFromUserDoc(doc || { rating: s.rating });
+      } else {
+        seatRatingBefore[s.seat] = clampRating(s.rating != null ? s.rating : DEFAULT_RATING);
+      }
+    }
+
+    const winnerSeat = Number(room.match.winner) || 0;
+    const isDraw = winnerSeat === 0;
+    const ratingChanges = {};
+
     for (const seatObj of room.seats) {
       if (!seatObj || seatObj.type !== 'human' || !seatObj.openid) continue;
       const standing = room.standings.find((st) => st.seat === seatObj.seat);
-      const won = Boolean(standing && standing.rank === 1);
+      const won = !isDraw && Boolean(standing && standing.rank === 1);
       const score = Number((room.match.scores && room.match.scores[seatObj.seat]) || 0);
+      const existing = existingUsers[seatObj.seat] || null;
+      const beforeRating = seatRatingBefore[seatObj.seat] || DEFAULT_RATING;
+      const beforeInfo = getLevelInfoFromRating(beforeRating);
+      let afterRating = beforeRating;
+      let delta = 0;
+
+      if (!isCouple && activeSeats.length >= 2) {
+        const opp = activeSeats.find((o) => o.seat !== seatObj.seat);
+        const oppRating = opp ? (seatRatingBefore[opp.seat] || DEFAULT_RATING) : DEFAULT_RATING;
+        const kFactor = opp && opp.type === 'ai' ? 16 : 32;
+        const expected = 1 / (1 + Math.pow(10, (oppRating - beforeRating) / 400));
+        const actual = isDraw ? 0.5 : (won ? 1 : 0);
+        delta = Math.round(kFactor * (actual - expected));
+        if (!isDraw && won && delta < 8) delta = 8;
+        if (!isDraw && !won && delta > -6) delta = -6;
+        afterRating = clampRating(beforeRating + delta);
+        delta = afterRating - beforeRating;
+        const afterInfo = getLevelInfoFromRating(afterRating);
+        ratingChanges[seatObj.seat] = {
+          before: beforeRating,
+          after: afterRating,
+          delta,
+          levelBefore: beforeInfo.level,
+          levelAfter: afterInfo.level,
+          tierName: afterInfo.tierName
+        };
+      }
+
       try {
-        const existing = await safeGetDoc(usersCol, seatObj.openid);
         if (existing) {
           await usersCol.doc(seatObj.openid).update({
             data: {
               wins: (Number(existing.wins) || 0) + (won ? 1 : 0),
               totalGames: (Number(existing.totalGames) || 0) + 1,
               bestScore: Math.max(Number(existing.bestScore) || 0, score),
+              rating: afterRating,
               updatedAt: now
             }
           });
@@ -332,6 +505,7 @@ function createStarGameHandler(deps = {}) {
               wins: won ? 1 : 0,
               totalGames: 1,
               bestScore: score,
+              rating: afterRating,
               collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
               honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
               createdAt: now,
@@ -354,6 +528,18 @@ function createStarGameHandler(deps = {}) {
         }, now);
       } catch (_) {}
     }
+
+    const targetRoomId = room._id || room.roomId;
+    if (Object.keys(ratingChanges).length > 0 && targetRoomId) {
+      room.ratingChanges = ratingChanges;
+      room.version = (Number(room.version) || 1) + 1;
+      try {
+        await db.collection('rooms').doc(targetRoomId).update({
+          data: { ratingChanges, version: room.version, updatedAt: now }
+        });
+      } catch (_) {}
+    }
+    return ratingChanges;
   }
 
   const LOCAL_BLOCKED_RE = /(色情|黄片|约炮|裸聊|嫖娼|赌博|博彩|六合彩|时时彩|赌场|网赌|办证|发票|代孕|迷药|冰毒|海洛因|大麻|枪支|炸药|邪教|法轮功|翻墙|梯子|vpn|代考|作弊器|外挂|习近平|共产党|台独|港独|藏独|疆独|反共|六四|天安门)/i;
@@ -402,20 +588,23 @@ function createStarGameHandler(deps = {}) {
       if (!sec.ok) return sec;
     }
 
+    const distinctDefault = buildDistinctDefaultNickname(openid);
     if (!existing) {
-      const nickname = isCustomNickname(incomingNick) ? incomingNick : '星旅人';
+      const nickname = isCustomNickname(incomingNick) ? incomingNick : distinctDefault;
       const userDoc = {
         openid,
         nickname,
         wins: 0,
         totalGames: 0,
         bestScore: 0,
+        rating: DEFAULT_RATING,
         collection: { stardust: 0, litByTheme: {}, selectedTheme: 'default', skinTrials: {} },
         honors: { dailyBadge: null, weeklyTitle: null, weeklyFrame: null },
         createdAt: now,
         updatedAt: now
       };
       await usersCol.doc(openid).set({ data: userDoc });
+      const initLv = getLevelInfoFromRating(DEFAULT_RATING);
       return {
         ok: true,
         openid,
@@ -426,7 +615,10 @@ function createStarGameHandler(deps = {}) {
           nickname: userDoc.nickname,
           wins: 0,
           totalGames: 0,
-          bestScore: 0
+          bestScore: 0,
+          rating: initLv.rating,
+          level: initLv.level,
+          tierName: initLv.tierName
         },
         collection: userDoc.collection,
         honors: userDoc.honors
@@ -434,10 +626,12 @@ function createStarGameHandler(deps = {}) {
     }
 
     const patch = { updatedAt: now };
-    let nextNickname = existing.nickname || '星旅人';
+    let nextNickname = isCustomNickname(existing.nickname) ? existing.nickname : distinctDefault;
     if (isCustomNickname(incomingNick) && incomingNick !== existing.nickname) {
       nextNickname = incomingNick;
       patch.nickname = nextNickname;
+    } else if (!isCustomNickname(existing.nickname) && existing.nickname !== distinctDefault) {
+      patch.nickname = distinctDefault;
     }
     if (event.collection && typeof event.collection === 'object') {
       patch.collection = Object.assign(
@@ -450,11 +644,23 @@ function createStarGameHandler(deps = {}) {
     if (patch.nickname) {
       try {
         const scoresCol = db.collection('scores');
+        const updatedScoreIds = new Set();
+        try {
+          const allMyScores = await scoresCol.where({ openid }).limit(40).get();
+          const scoreRows = (allMyScores && Array.isArray(allMyScores.data)) ? allMyScores.data : [];
+          for (const sr of scoreRows) {
+            if (sr && sr._id && sr.nickname !== patch.nickname) {
+              updatedScoreIds.add(sr._id);
+              await scoresCol.doc(sr._id).update({ data: { nickname: patch.nickname, updatedAt: now } });
+            }
+          }
+        } catch (_) {}
         for (const t of ['daily', 'weekly']) {
           const pKey = getPeriodKey(t, now, '');
           const sId = `${t}_${pKey}_${openid}`;
+          if (updatedScoreIds.has(sId)) continue;
           const sDoc = await safeGetDoc(scoresCol, sId);
-          if (sDoc) {
+          if (sDoc && sDoc.nickname !== patch.nickname) {
             await scoresCol.doc(sId).update({ data: { nickname: patch.nickname, updatedAt: now } });
           }
         }
@@ -468,6 +674,7 @@ function createStarGameHandler(deps = {}) {
       skinTrials: {}
     };
     const finalHonors = existing.honors || { dailyBadge: null, weeklyTitle: null, weeklyFrame: null };
+    const lvInfo = getLevelInfoFromRating(computeRatingFromUserDoc(existing));
 
     return {
       ok: true,
@@ -479,7 +686,10 @@ function createStarGameHandler(deps = {}) {
         nickname: nextNickname,
         wins: Number(existing.wins) || 0,
         totalGames: Number(existing.totalGames) || 0,
-        bestScore: Number(existing.bestScore) || 0
+        bestScore: Number(existing.bestScore) || 0,
+        rating: lvInfo.rating,
+        level: lvInfo.level,
+        tierName: lvInfo.tierName
       },
       collection: finalCollection,
       honors: finalHonors
@@ -508,6 +718,7 @@ function createStarGameHandler(deps = {}) {
 
     const rawName = event.nickname != null ? event.nickname : event.name;
     const resolvedName = await getUserNickname(db, openid, rawName);
+    const hostLv = await getUserLevelInfo(db, openid);
     const hasCustom = isCustomNickname(resolvedName);
     const seats = [];
     for (let s = 1; s <= maxPlayers; s++) {
@@ -520,7 +731,11 @@ function createStarGameHandler(deps = {}) {
           customName: hasCustom,
           offline: false,
           wins: 0,
-          aiLevel: 0
+          aiLevel: 0,
+          rating: hostLv.rating,
+          level: hostLv.level,
+          tierName: hostLv.tierName,
+          isMatchedBot: false
         });
       } else {
         seats.push(createEmptySeat(s));
@@ -567,6 +782,7 @@ function createStarGameHandler(deps = {}) {
 
     const rawName = event.nickname != null ? event.nickname : event.name;
     const resolvedName = await getUserNickname(db, openid, rawName);
+    const joinerLv = await getUserLevelInfo(db, openid);
 
     const res = await mutateRoomAtomic(db, roomId, null, (room) => {
       if (room.expiresAt && room.expiresAt <= now) {
@@ -599,6 +815,9 @@ function createStarGameHandler(deps = {}) {
         return { ok: true, mySeat: existing.seat, reconnected: true };
       }
 
+      if (room.status === 'matching') {
+        return { ok: false, error: 'room_not_found' };
+      }
       if (room.status === 'playing') {
         return { ok: false, error: 'match_in_progress' };
       }
@@ -615,6 +834,10 @@ function createStarGameHandler(deps = {}) {
       emptySeat.offline = false;
       emptySeat.wins = 0;
       emptySeat.aiLevel = 0;
+      emptySeat.rating = joinerLv.rating;
+      emptySeat.level = joinerLv.level;
+      emptySeat.tierName = joinerLv.tierName;
+      emptySeat.isMatchedBot = false;
 
       const hostObj = room.seats.find((s) => s.seat === room.hostSeat);
       if (!hostObj || hostObj.type !== 'human') {
@@ -813,6 +1036,468 @@ function createStarGameHandler(deps = {}) {
     };
   }
 
+  function buildRandomMatchState(seats, now, explicitSeed) {
+    const resolvedSeed = explicitSeed !== undefined && explicitSeed !== null
+      ? (Number(explicitSeed) >>> 0)
+      : (((Math.floor(Math.random() * 0xffffffff) ^ (now >>> 0)) >>> 0) || 1);
+    const engineSeats = seats.map((s) => ({
+      seat: s.seat,
+      name: s.name,
+      type: s.type,
+      aiLevel: s.type === 'ai' ? s.aiLevel : 0
+    }));
+    return engine.createMatchState({
+      seed: resolvedSeed,
+      mode: 'room',
+      playerCount: seats.length,
+      presetKey: 'classic',
+      roomMode: 'versus',
+      seats: engineSeats
+    });
+  }
+
+  async function cleanupEmptyPrivateRoom(db, roomId, openid) {
+    if (!roomId || typeof roomId !== 'string') return;
+    try {
+      await mutateRoomAtomic(db, roomId.trim(), null, (room) => {
+        if (room.status !== 'waiting' && room.status !== 'matching') return { ok: false, error: 'skip' };
+        const humans = (room.seats || []).filter((s) => s && s.type === 'human');
+        if (humans.length === 1 && humans[0].openid === openid) {
+          return { ok: true, deleteRoom: true };
+        }
+        return { ok: false, error: 'skip' };
+      });
+    } catch (_) {}
+  }
+
+  async function cleanupOwnStaleMatchingTickets(db, openid, keepRoomId) {
+    try {
+      const res = await db.collection('rooms').where({ status: 'matching', hostOpenid: openid }).get();
+      const rows = (res && Array.isArray(res.data)) ? res.data : [];
+      for (const r of rows) {
+        if (keepRoomId && r._id === keepRoomId) continue;
+        await cleanupEmptyPrivateRoom(db, r._id, openid);
+      }
+    } catch (_) {}
+  }
+
+  async function findAndClaimMatchCandidate(db, { openid, resolvedName, myLv, callerWaitSec, now, seed }) {
+    const roomsCol = db.collection('rooms');
+    const res = await roomsCol.where({ status: 'matching', roomMode: 'versus' }).get();
+    const list = (res && Array.isArray(res.data)) ? res.data : [];
+
+    const candidates = [];
+    for (const r of list) {
+      if (!r || !r._id || r.hostOpenid === openid) continue;
+      if (r.matchExpiresAt && r.matchExpiresAt <= now) continue;
+      if (r.expiresAt && r.expiresAt <= now) continue;
+      const seats = Array.isArray(r.seats) ? r.seats : [];
+      if (seats.length < 2 || !seats[0] || seats[0].type !== 'human' || !seats[1] || seats[1].type !== 'empty') {
+        continue;
+      }
+      const candRating = clampRating(r.hostRating != null ? r.hostRating : seats[0].rating);
+      const candLvInfo = getLevelInfoFromRating(candRating);
+      const candLevel = Number(r.hostLevel) || candLvInfo.level;
+      const candWaitSec = Math.max(0, (now - (Number(r.matchStartedAt) || Number(r.createdAt) || now)) / 1000);
+      const effectiveWait = Math.max(Number(callerWaitSec) || 0, candWaitSec);
+      const tol = getMatchTolerance(effectiveWait);
+      const levelDiff = Math.abs(candLevel - myLv.level);
+      const ratingDiff = Math.abs(candRating - myLv.rating);
+      if (levelDiff <= tol.maxLevelDiff || ratingDiff <= tol.maxRatingDiff) {
+        candidates.push({
+          doc: r,
+          levelDiff,
+          ratingDiff,
+          startedAt: Number(r.matchStartedAt) || Number(r.createdAt) || 0
+        });
+      }
+    }
+
+    candidates.sort((a, b) => {
+      if (a.levelDiff !== b.levelDiff) return a.levelDiff - b.levelDiff;
+      if (a.ratingDiff !== b.ratingDiff) return a.ratingDiff - b.ratingDiff;
+      return a.startedAt - b.startedAt;
+    });
+
+    for (const cand of candidates) {
+      const claimRes = await mutateRoomAtomic(db, cand.doc._id, cand.doc.version, (room) => {
+        if (room.status !== 'matching') return { ok: false, error: 'already_matched' };
+        if (room.matchExpiresAt && room.matchExpiresAt <= now) return { ok: false, error: 'ticket_expired' };
+        if (room.hostOpenid === openid) return { ok: false, error: 'self_match' };
+        const seat2 = room.seats && room.seats[1];
+        if (!seat2 || seat2.type !== 'empty') return { ok: false, error: 'room_full' };
+
+        seat2.type = 'human';
+        seat2.openid = openid;
+        seat2.name = resolvedName || defaultHumanName(engine, 2);
+        seat2.customName = isCustomNickname(resolvedName);
+        seat2.offline = false;
+        seat2.wins = 0;
+        seat2.aiLevel = 0;
+        seat2.rating = myLv.rating;
+        seat2.level = myLv.level;
+        seat2.tierName = myLv.tierName;
+        seat2.isMatchedBot = false;
+
+        room.status = 'playing';
+        room.isMatchmaking = false;
+        room.isRandomMatch = true;
+        room.roomMode = 'versus';
+        room.presetKey = 'classic';
+        room.standings = null;
+        room.ratingChanges = null;
+        room.winsAwarded = false;
+        room.match = buildRandomMatchState(room.seats.slice(0, 2), now, seed);
+        room.lastEvents = stepAiTurns(engine, room);
+        finalizeRoomMatchIfEnded(engine, room, now);
+        room.updatedAt = now;
+        room.expiresAt = now + PLAYING_ROOM_TTL_MS;
+        return { ok: true, mySeat: 2 };
+      });
+      if (claimRes && claimRes.ok && claimRes.doc) {
+        return {
+          ok: true,
+          matched: true,
+          roomId: cand.doc._id,
+          mySeat: 2,
+          doc: claimRes.doc
+        };
+      }
+    }
+    return null;
+  }
+
+  async function handleStartRandomMatch(db, openid, event, now) {
+    if (event.previousRoomId) {
+      await cleanupEmptyPrivateRoom(db, event.previousRoomId, openid);
+    }
+    await cleanupOwnStaleMatchingTickets(db, openid, null);
+
+    const rawName = event.nickname != null ? event.nickname : event.name;
+    const resolvedName = await getUserNickname(db, openid, rawName);
+    const myLv = await getUserLevelInfo(db, openid);
+
+    const claimed = await findAndClaimMatchCandidate(db, {
+      openid,
+      resolvedName,
+      myLv,
+      callerWaitSec: 0,
+      now,
+      seed: event.seed
+    });
+    if (claimed) {
+      return {
+        ok: true,
+        matched: true,
+        openid,
+        roomId: claimed.roomId,
+        mySeat: claimed.mySeat,
+        version: Number(claimed.doc.version) || 1,
+        myLevel: myLv.level,
+        myRating: myLv.rating,
+        myTierName: myLv.tierName,
+        room: formatRoomForClient(claimed.doc, openid)
+      };
+    }
+
+    const code = await generateUniqueRoomCode(db, now);
+    if (!code) {
+      return { ok: false, error: 'rooms_full' };
+    }
+    const roomId = `m_${code}_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const hasCustom = isCustomNickname(resolvedName);
+    const seats = [
+      {
+        seat: 1,
+        type: 'human',
+        openid,
+        name: resolvedName || defaultHumanName(engine, 1),
+        customName: hasCustom,
+        offline: false,
+        wins: 0,
+        aiLevel: 0,
+        rating: myLv.rating,
+        level: myLv.level,
+        tierName: myLv.tierName,
+        isMatchedBot: false
+      },
+      createEmptySeat(2)
+    ];
+
+    const ticketDoc = {
+      code,
+      status: 'matching',
+      isMatchmaking: true,
+      isRandomMatch: true,
+      maxPlayers: 2,
+      presetKey: 'classic',
+      roomMode: 'versus',
+      hostSeat: 1,
+      hostOpenid: openid,
+      hostLevel: myLv.level,
+      hostRating: myLv.rating,
+      hostTierName: myLv.tierName,
+      matchStartedAt: now,
+      matchExpiresAt: now + MATCH_TICKET_TTL_MS,
+      seats,
+      match: null,
+      standings: null,
+      ratingChanges: null,
+      winsAwarded: false,
+      lastEvents: [],
+      version: 1,
+      expiresAt: now + WAITING_ROOM_TTL_MS,
+      createdAt: now,
+      updatedAt: now
+    };
+    await db.collection('rooms').doc(roomId).set({ data: ticketDoc });
+    const fullDoc = Object.assign({ _id: roomId }, ticketDoc);
+    return {
+      ok: true,
+      matched: false,
+      openid,
+      ticketRoomId: roomId,
+      roomId,
+      mySeat: 1,
+      version: 1,
+      myLevel: myLv.level,
+      myRating: myLv.rating,
+      myTierName: myLv.tierName,
+      waitSec: 0,
+      maxLevelDiff: 1,
+      room: formatRoomForClient(fullDoc, openid)
+    };
+  }
+
+  async function handlePollRandomMatch(db, openid, event, now) {
+    const roomsCol = db.collection('rooms');
+    let ticketId = typeof event.ticketRoomId === 'string' && event.ticketRoomId.trim()
+      ? event.ticketRoomId.trim()
+      : (typeof event.roomId === 'string' && event.roomId.trim() ? event.roomId.trim() : '');
+    let ticketDoc = ticketId ? await safeGetDoc(roomsCol, ticketId) : null;
+
+    if (!ticketDoc) {
+      const ownRes = await roomsCol.where({ status: 'matching', hostOpenid: openid }).get();
+      const ownList = (ownRes && Array.isArray(ownRes.data)) ? ownRes.data : [];
+      if (ownList.length > 0) {
+        ticketDoc = ownList.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+        ticketId = ticketDoc._id;
+      }
+    }
+
+    if (!ticketDoc) {
+      return { ok: false, error: 'match_ticket_expired' };
+    }
+
+    const myLv = await getUserLevelInfo(db, openid);
+
+    // Ticket already matched by another player!
+    if (ticketDoc.status === 'playing' || ticketDoc.status === 'ended') {
+      const mySeatObj = (ticketDoc.seats || []).find((s) => s && s.type === 'human' && s.openid === openid);
+      return {
+        ok: true,
+        matched: true,
+        openid,
+        roomId: ticketId,
+        mySeat: mySeatObj ? mySeatObj.seat : 1,
+        version: Number(ticketDoc.version) || 1,
+        myLevel: myLv.level,
+        myRating: myLv.rating,
+        myTierName: myLv.tierName,
+        room: formatRoomForClient(ticketDoc, openid)
+      };
+    }
+
+    if (ticketDoc.status !== 'matching' || ticketDoc.hostOpenid !== openid) {
+      return { ok: false, error: 'match_ticket_expired' };
+    }
+
+    const startedAt = Number(ticketDoc.matchStartedAt) || Number(ticketDoc.createdAt) || now;
+    const waitMs = Math.max(0, now - startedAt);
+    const waitSec = waitMs / 1000;
+    const tol = getMatchTolerance(waitSec);
+    const resolvedName = (ticketDoc.seats && ticketDoc.seats[0] && ticketDoc.seats[0].name) || await getUserNickname(db, openid, event.nickname);
+
+    // Heartbeat refresh on ticket TTL
+    try {
+      await roomsCol.doc(ticketId).update({
+        data: {
+          matchExpiresAt: now + MATCH_TICKET_TTL_MS,
+          updatedAt: now
+        }
+      });
+    } catch (_) {}
+
+    // Re-search with widened tolerance
+    const claimed = await findAndClaimMatchCandidate(db, {
+      openid,
+      resolvedName,
+      myLv,
+      callerWaitSec: waitSec,
+      now,
+      seed: event.seed
+    });
+    if (claimed) {
+      await cleanupEmptyPrivateRoom(db, ticketId, openid);
+      return {
+        ok: true,
+        matched: true,
+        openid,
+        roomId: claimed.roomId,
+        mySeat: claimed.mySeat,
+        version: Number(claimed.doc.version) || 1,
+        myLevel: myLv.level,
+        myRating: myLv.rating,
+        myTierName: myLv.tierName,
+        room: formatRoomForClient(claimed.doc, openid)
+      };
+    }
+
+    // Re-check ticket in case someone claimed us during candidate scan
+    const latestTicket = await safeGetDoc(roomsCol, ticketId);
+    if (latestTicket && (latestTicket.status === 'playing' || latestTicket.status === 'ended')) {
+      const mySeatObj = (latestTicket.seats || []).find((s) => s && s.type === 'human' && s.openid === openid);
+      return {
+        ok: true,
+        matched: true,
+        openid,
+        roomId: ticketId,
+        mySeat: mySeatObj ? mySeatObj.seat : 1,
+        version: Number(latestTicket.version) || 1,
+        myLevel: myLv.level,
+        myRating: myLv.rating,
+        myTierName: myLv.tierName,
+        room: formatRoomForClient(latestTicket, openid)
+      };
+    }
+
+    // Optional level-calibrated star-traveler fill after MATCH_AI_FALLBACK_MS so indie launch never hangs
+    const allowAiFallback = event.allowAiFallback !== false;
+    if (allowAiFallback && waitMs >= MATCH_AI_FALLBACK_MS) {
+      const botRating = clampRating(myLv.rating + Math.round(((now % 61) - 30)));
+      const botLv = getLevelInfoFromRating(botRating);
+      const botSkill = computeAiSkillForLevel(myLv.level);
+      const botName = pickMatchedBotName(now + myLv.rating);
+
+      const fillRes = await mutateRoomAtomic(db, ticketId, null, (room) => {
+        if (room.status === 'playing' || room.status === 'ended') {
+          return { ok: true, alreadyMatched: true, noWrite: true };
+        }
+        if (room.status !== 'matching') {
+          return { ok: false, error: 'match_ticket_expired' };
+        }
+        const seat2 = room.seats && room.seats[1];
+        if (!seat2 || seat2.type !== 'empty') {
+          return { ok: false, error: 'already_matched' };
+        }
+        seat2.type = 'ai';
+        seat2.openid = null;
+        seat2.name = botName;
+        seat2.customName = true;
+        seat2.offline = false;
+        seat2.wins = 0;
+        seat2.aiLevel = botSkill;
+        seat2.rating = botLv.rating;
+        seat2.level = botLv.level;
+        seat2.tierName = botLv.tierName;
+        seat2.isMatchedBot = true;
+
+        room.status = 'playing';
+        room.isMatchmaking = false;
+        room.isRandomMatch = true;
+        room.roomMode = 'versus';
+        room.presetKey = 'classic';
+        room.standings = null;
+        room.ratingChanges = null;
+        room.winsAwarded = false;
+        room.match = buildRandomMatchState(room.seats.slice(0, 2), now, event.seed);
+        room.lastEvents = stepAiTurns(engine, room);
+        finalizeRoomMatchIfEnded(engine, room, now);
+        room.updatedAt = now;
+        room.expiresAt = now + PLAYING_ROOM_TTL_MS;
+        return { ok: true, matchedFallback: true };
+      });
+      if (fillRes && fillRes.ok && fillRes.doc) {
+        const mySeatObj = (fillRes.doc.seats || []).find((s) => s && s.type === 'human' && s.openid === openid);
+        return {
+          ok: true,
+          matched: true,
+          matchedFallback: Boolean(fillRes.matchedFallback),
+          openid,
+          roomId: ticketId,
+          mySeat: mySeatObj ? mySeatObj.seat : 1,
+          version: Number(fillRes.doc.version) || 1,
+          myLevel: myLv.level,
+          myRating: myLv.rating,
+          myTierName: myLv.tierName,
+          room: formatRoomForClient(fillRes.doc, openid)
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      matched: false,
+      openid,
+      ticketRoomId: ticketId,
+      roomId: ticketId,
+      mySeat: 1,
+      myLevel: myLv.level,
+      myRating: myLv.rating,
+      myTierName: myLv.tierName,
+      waitSec: Math.floor(waitSec),
+      maxLevelDiff: Number.isFinite(tol.maxLevelDiff) ? tol.maxLevelDiff : -1,
+      room: formatRoomForClient(latestTicket || ticketDoc, openid)
+    };
+  }
+
+  async function handleCancelRandomMatch(db, openid, event, now) {
+    const roomsCol = db.collection('rooms');
+    let ticketId = typeof event.ticketRoomId === 'string' && event.ticketRoomId.trim()
+      ? event.ticketRoomId.trim()
+      : (typeof event.roomId === 'string' && event.roomId.trim() ? event.roomId.trim() : '');
+
+    if (!ticketId) {
+      const ownRes = await roomsCol.where({ status: 'matching', hostOpenid: openid }).get();
+      const ownList = (ownRes && Array.isArray(ownRes.data)) ? ownRes.data : [];
+      if (ownList.length === 0) {
+        return { ok: true, cancelled: true };
+      }
+      ticketId = ownList[0]._id;
+    }
+
+    const res = await mutateRoomAtomic(db, ticketId, null, (room) => {
+      if (room.status === 'matching' && room.hostOpenid === openid) {
+        return { ok: true, deleteRoom: true, cancelled: true };
+      }
+      if (room.status === 'playing') {
+        const mySeatObj = (room.seats || []).find((s) => s && s.type === 'human' && s.openid === openid);
+        if (mySeatObj) {
+          return { ok: true, noWrite: true, cancelled: false, matched: true, mySeat: mySeatObj.seat };
+        }
+      }
+      return { ok: true, noWrite: true, cancelled: true };
+    });
+
+    if (!res.ok) {
+      if (res.error === 'room_not_found') return { ok: true, cancelled: true };
+      return res;
+    }
+    if (res.matched && res.doc) {
+      return {
+        ok: true,
+        cancelled: false,
+        matched: true,
+        openid,
+        roomId: ticketId,
+        mySeat: res.mySeat || 1,
+        version: Number(res.doc.version) || 1,
+        room: formatRoomForClient(res.doc, openid)
+      };
+    }
+    return { ok: true, cancelled: true };
+  }
+
   async function handleStartMatch(db, openid, event, now) {
     const roomId = await findActiveRoomId(db, event, now);
     if (!roomId) return { ok: false, error: 'room_not_found' };
@@ -859,7 +1544,11 @@ function createStarGameHandler(deps = {}) {
           customName: Boolean(item.customName),
           offline: false,
           wins: Number(item.wins) || 0,
-          aiLevel: item.type === 'ai' ? (item.aiLevel || 0.8) : 0
+          aiLevel: item.type === 'ai' ? (item.aiLevel || 0.8) : 0,
+          rating: item.rating != null ? clampRating(item.rating) : DEFAULT_RATING,
+          level: Number(item.level) || getLevelInfoFromRating(item.rating).level,
+          tierName: item.tierName || getLevelInfoFromRating(item.rating).tierName,
+          isMatchedBot: Boolean(item.isMatchedBot)
         });
       }
       for (let s = occupied.length + 1; s <= room.maxPlayers; s++) {
@@ -1082,15 +1771,47 @@ function createStarGameHandler(deps = {}) {
       .get();
     const rows = (res && Array.isArray(res.data)) ? res.data : [];
 
-    const top = rows.map((row, idx) => ({
-      rank: idx + 1,
-      openid: row.openid,
-      userId: row.openid,
-      nickname: LOCAL_BLOCKED_RE.test(String(row.nickname || '')) ? '星旅人' : sanitizeNickname(row.nickname, '星旅人'),
-      score: Number(row.score) || 0,
-      stageNum: Number(row.stageNum) || 1,
-      isMe: row.openid === openid
-    }));
+    const usersCol = db.collection('users');
+    const resolvedUserNickCache = new Map();
+    const top = [];
+    for (let idx = 0; idx < rows.length; idx++) {
+      const row = rows[idx];
+      const rowOpenid = row.openid || `anon_${idx}`;
+      const rawNick = String(row.nickname || '').trim();
+      let displayNick = '';
+      if (isCustomNickname(rawNick) && !LOCAL_BLOCKED_RE.test(rawNick)) {
+        displayNick = sanitizeNickname(rawNick);
+      } else {
+        let userNick = resolvedUserNickCache.get(rowOpenid);
+        if (userNick === undefined) {
+          const uDoc = row.openid ? await safeGetDoc(usersCol, row.openid) : null;
+          const candidate = uDoc && isCustomNickname(uDoc.nickname) && !LOCAL_BLOCKED_RE.test(String(uDoc.nickname))
+            ? sanitizeNickname(uDoc.nickname)
+            : '';
+          userNick = candidate;
+          resolvedUserNickCache.set(rowOpenid, userNick);
+        }
+        if (userNick) {
+          displayNick = userNick;
+          if (row._id && row.nickname !== userNick) {
+            try {
+              await scoresCol.doc(row._id).update({ data: { nickname: userNick, updatedAt: now } });
+            } catch (_) {}
+          }
+        } else {
+          displayNick = buildDistinctDefaultNickname(rowOpenid);
+        }
+      }
+      top.push({
+        rank: idx + 1,
+        openid: row.openid,
+        userId: row.openid,
+        nickname: displayNick,
+        score: Number(row.score) || 0,
+        stageNum: Number(row.stageNum) || 1,
+        isMe: row.openid === openid
+      });
+    }
 
     const myIdx = top.findIndex((item) => item.openid === openid);
     let me = {
@@ -1174,6 +1895,12 @@ function createStarGameHandler(deps = {}) {
           return await handleUpdateRoomConfig(db, openid, event, now);
         case 'setSeatAI':
           return await handleSetSeatAI(db, openid, event, now);
+        case 'startRandomMatch':
+          return await handleStartRandomMatch(db, openid, event, now);
+        case 'pollRandomMatch':
+          return await handlePollRandomMatch(db, openid, event, now);
+        case 'cancelRandomMatch':
+          return await handleCancelRandomMatch(db, openid, event, now);
         case 'startMatch':
           return await handleStartMatch(db, openid, event, now);
         case 'roll':
@@ -1211,3 +1938,8 @@ exports.main = async (event, context) => {
 exports.createStarGameHandler = createStarGameHandler;
 exports.WAITING_ROOM_TTL_MS = WAITING_ROOM_TTL_MS;
 exports.PLAYING_ROOM_TTL_MS = PLAYING_ROOM_TTL_MS;
+exports.MATCH_TICKET_TTL_MS = MATCH_TICKET_TTL_MS;
+exports.MATCH_AI_FALLBACK_MS = MATCH_AI_FALLBACK_MS;
+exports.STAR_LEVEL_TIERS = STAR_LEVEL_TIERS;
+exports.getLevelInfoFromRating = getLevelInfoFromRating;
+exports.getMatchTolerance = getMatchTolerance;

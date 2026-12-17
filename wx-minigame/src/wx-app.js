@@ -176,9 +176,435 @@ function createWeChatApp(options = {}) {
     }
   }
 
+  let matchPollTimer = null;
+  let matchPollInFlight = false;
+
+  function stopMatchmakingPoll() {
+    if (matchPollTimer) {
+      clearInterval(matchPollTimer);
+      matchPollTimer = null;
+    }
+    matchPollInFlight = false;
+  }
+
+  function resetMatchmakingState() {
+    stopMatchmakingPoll();
+    if (!st.matchmaking) {
+      st.matchmaking = { active: false, ticketRoomId: null, startedAt: 0, waitSec: 0, maxLevelDiff: 1 };
+    } else {
+      st.matchmaking.active = false;
+      st.matchmaking.ticketRoomId = null;
+      st.matchmaking.startedAt = 0;
+      st.matchmaking.waitSec = 0;
+      st.matchmaking.maxLevelDiff = 1;
+    }
+  }
+
+  function applyUserLevelMeta(meta) {
+    if (!meta || typeof meta !== 'object') return;
+    if (Number.isFinite(Number(meta.rating)) && Number(meta.rating) > 0) {
+      st.myRating = Math.round(Number(meta.rating));
+    }
+    if (Number.isFinite(Number(meta.level)) && Number(meta.level) >= 1) {
+      st.myLevel = Math.floor(Number(meta.level));
+    }
+    if (typeof meta.tierName === 'string' && meta.tierName.trim()) {
+      st.myTierName = meta.tierName.trim();
+    }
+  }
+
+  async function startRandomMatchmaking() {
+    if (st.destroyed) return null;
+    stopRoomSyncTimer();
+    stopMatchmakingPoll();
+    st.roomExpired = null;
+    st.roomKind = 'versus';
+    st.roomPresetKey = 'classic';
+    const prevId = st.lastRoomId || (roomSocket && typeof roomSocket.getCurrentRoomId === 'function' ? roomSocket.getCurrentRoomId() : null);
+    st.roomData = null;
+    st.roomCode = null;
+    st.lastRoomId = null;
+    st.knownRoomSeats = {};
+    st.roomJoinAnims = {};
+    st.invitedSeats = {};
+    st.matchmaking = {
+      active: true,
+      ticketRoomId: null,
+      startedAt: Date.now(),
+      waitSec: 0,
+      maxLevelDiff: 1
+    };
+
+    if (typeof roomSocket.startRandomMatch !== 'function') {
+      resetMatchmakingState();
+      showToast('当前版本暂不支持随机匹配');
+      return null;
+    }
+
+    const res = await roomSocket.startRandomMatch(st.nickname, { previousRoomId: prevId });
+    if (st.destroyed || !st.matchmaking || !st.matchmaking.active) return res;
+    if (!res || !res.ok) {
+      resetMatchmakingState();
+      showToast(formatRoomError((res && res.error) || 'start_random_match_failed'));
+      return res;
+    }
+    applyUserLevelMeta({ rating: res.myRating, level: res.myLevel, tierName: res.myTierName });
+    if (res.matched) {
+      resetMatchmakingState();
+      showToast('已匹配到相近星阶对手，星河对决开始！', 2400);
+      return res;
+    }
+    st.matchmaking.ticketRoomId = res.ticketRoomId || res.roomId || null;
+    st.matchmaking.maxLevelDiff = res.maxLevelDiff != null ? res.maxLevelDiff : 1;
+
+    matchPollTimer = setInterval(async () => {
+      if (st.destroyed || !st.matchmaking || !st.matchmaking.active || st.modal !== 'room') {
+        stopMatchmakingPoll();
+        return;
+      }
+      if (matchPollInFlight) return;
+      matchPollInFlight = true;
+      try {
+        const pollRes = await roomSocket.pollRandomMatch({
+          ticketRoomId: st.matchmaking.ticketRoomId
+        });
+        if (st.destroyed || !st.matchmaking || !st.matchmaking.active) return;
+        if (pollRes && pollRes.ok) {
+          applyUserLevelMeta({ rating: pollRes.myRating, level: pollRes.myLevel, tierName: pollRes.myTierName });
+          if (pollRes.matched) {
+            resetMatchmakingState();
+            showToast('已匹配到相近星阶对手，星河对决开始！', 2400);
+            return;
+          }
+          if (pollRes.ticketRoomId) st.matchmaking.ticketRoomId = pollRes.ticketRoomId;
+          if (pollRes.waitSec != null) st.matchmaking.waitSec = Number(pollRes.waitSec) || 0;
+          if (pollRes.maxLevelDiff != null) st.matchmaking.maxLevelDiff = Number(pollRes.maxLevelDiff);
+        } else if (pollRes && pollRes.error === 'match_ticket_expired') {
+          resetMatchmakingState();
+          showToast(formatRoomError('match_ticket_expired'));
+        }
+      } catch (_) {
+      } finally {
+        matchPollInFlight = false;
+      }
+    }, 2500);
+    if (matchPollTimer && typeof matchPollTimer.unref === 'function') {
+      matchPollTimer.unref();
+    }
+    return res;
+  }
+
+  async function cancelRandomMatchmaking(opts = {}) {
+    const recreatePrivateRoom = opts.recreatePrivateRoom !== false;
+    const ticketId = st.matchmaking ? st.matchmaking.ticketRoomId : null;
+    const wasActive = Boolean(st.matchmaking && st.matchmaking.active);
+    resetMatchmakingState();
+    if (wasActive && typeof roomSocket.cancelRandomMatch === 'function') {
+      try {
+        const res = await roomSocket.cancelRandomMatch(ticketId);
+        if (res && res.ok && res.matched) {
+          return res;
+        }
+      } catch (_) {}
+    }
+    if (recreatePrivateRoom && !st.destroyed && st.modal === 'room' && st.screen !== 'game') {
+      st.roomData = null;
+      st.roomCode = null;
+      st.lastRoomId = null;
+      openRoomModal(null, { roomMode: st.roomKind || 'versus', presetKey: st.roomPresetKey || 'classic', maxPlayers: 2 });
+    }
+    return { ok: true, cancelled: true };
+  }
+
+  // Realistic dice roll & human-paced AI timing constants
+  const DICE_TIMING = (wxUi && wxUi.DICE_ANIM_TIMING) || { rollMs: 880, settleMs: 380, holdMs: 560 };
+  const PLAYER_EDGE_DRAW_MS = 280;
+  const AI_EDGE_DRAW_MS = 480;
+  const AI_PRE_ROLL_DELAY_MS = 760;
+  const AI_POST_ROLL_DELAY_MS = 1520;
+  const AI_BETWEEN_EDGES_BASE_MS = 1040;
+  const AI_BETWEEN_EDGES_JITTER_MS = 220;
+  const AI_AFTER_CLAIM_EXTRA_MS = 200;
+  const AI_TRI_BLOOM_DELAY_MS = 250;
+
+  // Authoritative Dice <-> Line <-> Turn synchronization helpers
+  function getDieSettleStart(anim) {
+    if (!anim) return 0;
+    const rollMs = Number(anim.rollMs) > 0 ? Number(anim.rollMs) : DICE_TIMING.rollMs;
+    return anim.settledAt != null
+      ? Math.max(anim.startedAt + rollMs, anim.settledAt)
+      : (anim.startedAt + rollMs);
+  }
+
+  function isDieTumblingAt(nowMs = Date.now(), anim = st.dieAnim) {
+    if (!anim) return false;
+    if (anim.pending) return true;
+    return nowMs < getDieSettleStart(anim);
+  }
+
+  function isAiReplayActiveAt(nowMs = Date.now()) {
+    return Boolean(
+      (st.aiReplay && st.aiReplay.until > nowMs) ||
+      (st.aiReplayUntil && st.aiReplayUntil > nowMs)
+    );
+  }
+
+  function promoteQueuedDieIfReady(nowMs = Date.now()) {
+    if (st.queuedDieAnim && nowMs >= st.queuedDieAnim.startedAt) {
+      st.dieAnim = st.queuedDieAnim;
+      st.queuedDieAnim = null;
+      if (audio && typeof audio.roll === 'function') audio.roll();
+      else if (audio && typeof audio.select === 'function') audio.select();
+    }
+  }
+
+  function isBoardInputLocked(nowMs = Date.now()) {
+    promoteQueuedDieIfReady(nowMs);
+    if (st.rollingInFlight) return true;
+    if (isAiReplayActiveAt(nowMs)) return true;
+    if (st.queuedDieAnim && nowMs < st.queuedDieAnim.startedAt) return true;
+    if (st.dieAnim && isDieTumblingAt(nowMs, st.dieAnim)) return true;
+    return false;
+  }
+
+  function computeVisibleBoardMetrics(es, nowMs) {
+    const tris = (es && Array.isArray(es.triangles)) ? es.triangles : [];
+    let hasDeferred = false;
+    for (const t of tris) {
+      const a = st.triAnim[`${t.a}-${t.b}-${t.c}`];
+      if (a && (a.createdAt > nowMs || (a.flippedAt && a.flippedAt > nowMs))) {
+        hasDeferred = true;
+        break;
+      }
+    }
+    if (!hasDeferred) {
+      return {
+        scores: (es && es.scores) ? es.scores : { 1: 0, 2: 0, 3: 0, 4: 0 },
+        litTris: tris.length
+      };
+    }
+    const visScores = { 1: 0, 2: 0, 3: 0, 4: 0 };
+    let visLitTris = 0;
+    for (const t of tris) {
+      const a = st.triAnim[`${t.a}-${t.b}-${t.c}`];
+      if (a && a.createdAt > nowMs) continue;
+      visLitTris++;
+      const effOwner = (a && a.flippedAt && a.flippedAt > nowMs && a.prevOwner) ? a.prevOwner : (t.owner || 1);
+      visScores[effOwner] = (visScores[effOwner] || 0) + (t.points || 1);
+    }
+    return { scores: visScores, litTris: visLitTris };
+  }
+
+  // Shake-to-roll accelerometer controller (WeChat wx.onAccelerometerChange / startAccelerometer)
+  let shakeListening = false;
+  let shakeRegistered = false;
+  let shakePrev = null;
+  let shakeHistory = [];
+  let shakePeaks = [];
+  let wristTurnPeaks = [];
+  let lastShakeRollAt = 0;
+  let lastShakeStartFailAt = 0;
+
+  function canShakeRollNow(nowMs = Date.now()) {
+    if (st.destroyed || st.screen !== 'game' || st.modal) return false;
+    if (st.editingNickname && st.editingNickname.active) return false;
+    if (isBoardInputLocked(nowMs)) return false;
+    const es = st.engineState;
+    if (!es || es.phase !== 'roll') return false;
+    const activeSeat = getActiveHumanSeat(es);
+    return es.turn === activeSeat;
+  }
+
+  function handleAccelerometerSample(sample, nowOverride) {
+    if (!sample || typeof sample !== 'object') return false;
+    const x = Number(sample.x);
+    const y = Number(sample.y);
+    const z = Number(sample.z);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+
+    const nowMs = typeof nowOverride === 'number' ? nowOverride : Date.now();
+    const mag = Math.hypot(x, y, z) || 1;
+    const nx = x / mag;
+    const ny = y / mag;
+    const nz = z / mag;
+    const netAcc = Math.abs(mag - 1.0);
+    if (!shakePrev) {
+      shakePrev = { x, y, z, nx, ny, nz, netAcc, t: nowMs };
+      shakeHistory = [{ x, y, z, nx, ny, nz, netAcc, t: nowMs }];
+      return false;
+    }
+    const instantDelta = Math.abs(x - shakePrev.x) + Math.abs(y - shakePrev.y) + Math.abs(z - shakePrev.z);
+    shakeHistory = shakeHistory.filter((h) => nowMs - h.t <= 360 && nowMs >= h.t);
+    let windowSwing = instantDelta;
+    let bestFlipDeg = 0;
+    let bestFlipSpeed = 0;
+    let bestQuickTurnDeg = 0;
+    let bestQuickTurnSpeed = 0;
+    for (const h of shakeHistory) {
+      const dt = nowMs - h.t;
+      if (dt <= 220) {
+        const d = Math.abs(x - h.x) + Math.abs(y - h.y) + Math.abs(z - h.z);
+        if (d > windowSwing) windowSwing = d;
+      }
+      // Measure true gravity-vector wrist rotation (gravity-dominated so arm-shake artifacts don't falsify rotation)
+      if (dt >= 40 && dt <= 360 && netAcc <= 0.48 && h.netAcc <= 0.48) {
+        const dot = Math.max(-1, Math.min(1, nx * h.nx + ny * h.ny + nz * h.nz));
+        const deg = Math.acos(dot) * (180 / Math.PI);
+        const speed = deg / (dt / 1000);
+        if (deg > bestFlipDeg && speed >= 125) {
+          bestFlipDeg = deg;
+          bestFlipSpeed = speed;
+        }
+        if (dt <= 260 && deg > bestQuickTurnDeg && speed >= 115) {
+          bestQuickTurnDeg = deg;
+          bestQuickTurnSpeed = speed;
+        }
+      }
+    }
+    shakePrev = { x, y, z, nx, ny, nz, netAcc, t: nowMs };
+    shakeHistory.push({ x, y, z, nx, ny, nz, netAcc, t: nowMs });
+    if (shakeHistory.length > 24) shakeHistory.shift();
+
+    if (!canShakeRollNow(nowMs)) {
+      shakePeaks = [];
+    wristTurnPeaks = [];
+      wristTurnPeaks = [];
+      return false;
+    }
+    if (nowMs - lastShakeRollAt < 1100) {
+      return false;
+    }
+
+    // 1. Effortless single wrist flip (手腕轻轻翻一下 >= 42° within 360ms at >= 125°/s, zero arm swing needed!)
+    const singleWristFlip = bestFlipDeg >= 42 && bestFlipSpeed >= 125;
+
+    // 2. Light wrist twist-and-back (手腕轻转 ~28° 后回正, within 520ms)
+    let doubleWristTwist = false;
+    if (!singleWristFlip && bestQuickTurnDeg >= 28 && bestQuickTurnSpeed >= 115) {
+      wristTurnPeaks = wristTurnPeaks.filter((t) => nowMs - t <= 520 && nowMs >= t);
+      const lastTurn = wristTurnPeaks.length ? wristTurnPeaks[wristTurnPeaks.length - 1] : -1e9;
+      if (nowMs - lastTurn >= 80) {
+        wristTurnPeaks.push(nowMs);
+        if (wristTurnPeaks.length >= 2) {
+          doubleWristTwist = true;
+        }
+      }
+    }
+
+    // 3. Light wrist shake (calibrated so light shakes still work effortlessly while slow tilts stay ignored)
+    const strongShake = (netAcc >= 0.90 && (instantDelta >= 0.90 || windowSwing >= 1.25))
+      || (instantDelta >= 1.80 && netAcc >= 0.42);
+    const normalPeak = (netAcc >= 0.30 && (instantDelta >= 0.34 || windowSwing >= 0.56))
+      || (instantDelta >= 0.85 && netAcc >= 0.22);
+
+    let triggerRoll = singleWristFlip || doubleWristTwist || strongShake;
+    if (!triggerRoll && normalPeak) {
+      shakePeaks = shakePeaks.filter((t) => nowMs - t <= 620 && nowMs >= t);
+      const lastPeak = shakePeaks.length ? shakePeaks[shakePeaks.length - 1] : -1e9;
+      if (nowMs - lastPeak >= 45) {
+        shakePeaks.push(nowMs);
+        if (shakePeaks.length >= 2) {
+          triggerRoll = true;
+        }
+      }
+    }
+    if (!triggerRoll) return false;
+
+    shakePeaks = [];
+    wristTurnPeaks = [];
+    shakeHistory = [];
+    lastShakeRollAt = nowMs;
+    st.lastRollViaShake = true;
+    if (st.vsIntro) st.vsIntro = null;
+    if (typeof audio.startAmbient === 'function') audio.startAmbient();
+    if (Adapter) Adapter.vibrate('medium', wxEnv);
+    const es = st.engineState;
+    const activeSeat = getActiveHumanSeat(es);
+    applyPlayerAction({ type: 'roll', seat: activeSeat });
+    return true;
+  }
+
+  function onWxAccelerometerChange(res) {
+    handleAccelerometerSample(res);
+  }
+
+  function startShakeListener() {
+    if (st.destroyed || shakeListening || !wxEnv) return;
+    if (typeof wxEnv.onAccelerometerChange !== 'function') return;
+    const nowMs = Date.now();
+    if (lastShakeStartFailAt > 0 && nowMs - lastShakeStartFailAt < 1200) return;
+    if (!shakeRegistered) {
+      try {
+        wxEnv.onAccelerometerChange(onWxAccelerometerChange);
+        shakeRegistered = true;
+      } catch (_) {}
+    }
+    shakePrev = null;
+    shakeHistory = [];
+    shakePeaks = [];
+    shakeListening = true;
+    if (typeof wxEnv.startAccelerometer === 'function') {
+      try {
+        wxEnv.startAccelerometer({
+          interval: 'game',
+          fail: () => {
+            try {
+              wxEnv.startAccelerometer({
+                interval: 'ui',
+                fail: () => {
+                  shakeListening = false;
+                  lastShakeStartFailAt = Date.now();
+                }
+              });
+            } catch (_) {
+              shakeListening = false;
+              lastShakeStartFailAt = Date.now();
+            }
+          }
+        });
+      } catch (_) {
+        shakeListening = false;
+        lastShakeStartFailAt = nowMs;
+      }
+    }
+  }
+
+  function stopShakeListener(unregister = false) {
+    shakePrev = null;
+    shakeHistory = [];
+    shakePeaks = [];
+    if (shakeListening && wxEnv && typeof wxEnv.stopAccelerometer === 'function') {
+      try {
+        wxEnv.stopAccelerometer();
+      } catch (_) {}
+    }
+    shakeListening = false;
+    if (unregister && shakeRegistered && wxEnv && typeof wxEnv.offAccelerometerChange === 'function') {
+      try {
+        wxEnv.offAccelerometerChange(onWxAccelerometerChange);
+      } catch (_) {}
+      shakeRegistered = false;
+    }
+  }
+
+  function syncShakeListener() {
+    const shouldRun = Boolean(!st.destroyed && st.screen === 'game' && !st.modal);
+    if (shouldRun && !shakeListening) {
+      startShakeListener();
+    } else if (!shouldRun && shakeListening) {
+      stopShakeListener(false);
+    }
+  }
+
   function exitRoomModal() {
     stopRoomSyncTimer();
-    roomSocket.leaveRoom();
+    const activeTicketId = st.matchmaking && st.matchmaking.active ? st.matchmaking.ticketRoomId : null;
+    resetMatchmakingState();
+    if (activeTicketId && typeof roomSocket.cancelRandomMatch === 'function') {
+      roomSocket.cancelRandomMatch(activeTicketId).catch(() => {});
+    } else {
+      roomSocket.leaveRoom();
+    }
     st.roomData = null;
     st.roomCode = null;
     st.lastRoomId = null;
@@ -348,8 +774,15 @@ function createWeChatApp(options = {}) {
           st.couplePresetKey = String(room.presetKey);
         }
       }
+      if (Array.isArray(room.seats)) {
+        const myS = room.seats.find((s) => s && (s.isMe || s.seat === (st.mySeat || 1)) && s.type === 'human');
+        if (myS) applyUserLevelMeta(myS);
+      }
       if ((room.status === 'playing' || room.status === 'ended') && matchState) {
         stopRoomSyncTimer();
+        if (st.matchmaking && st.matchmaking.active) {
+          resetMatchmakingState();
+        }
         const wasGame = st.screen === 'game' && st.mode === 'room';
         st.mode = 'room';
         st.screen = 'game';
@@ -433,21 +866,34 @@ function createWeChatApp(options = {}) {
               nextBtnText: '保存双人纪念图'
             }), false, 600);
           } else {
+            const myDeltaInfo = room.ratingChanges && (room.ratingChanges[mySeat] || room.ratingChanges[String(mySeat)]);
+            if (myDeltaInfo) {
+              applyUserLevelMeta({
+                rating: myDeltaInfo.after,
+                level: myDeltaInfo.levelAfter,
+                tierName: myDeltaInfo.tierName
+              });
+            }
+            const deltaSuffix = myDeltaInfo && Number.isFinite(Number(myDeltaInfo.delta))
+              ? ` · Lv.${myDeltaInfo.levelAfter || st.myLevel} (${myDeltaInfo.delta >= 0 ? '+' : ''}${myDeltaInfo.delta})`
+              : '';
+            const isRandom = Boolean(room.isRandomMatch);
             presentResultModal(Object.assign({}, rich, {
               mode: 'room',
               isVersus: true,
+              isRandomMatch: isRandom,
               won,
               isDraw,
               myScore,
               oppScore,
-              badgeText: `星局 #${room.code}`,
+              badgeText: isRandom ? `随机匹配 · 星阶 Lv.${st.myLevel}` : `星局 #${room.code}`,
               headline: isDraw ? '势均力敌 · 平分星河' : (won ? '胜局冠冕 · 技高一筹' : '惜败一筹 · 再战星河'),
-              sub: `比分 ${myScore} : ${oppScore}`,
+              sub: `比分 ${myScore} : ${oppScore}${deltaSuffix}`,
               stampScore: myScore,
               stageScore: myScore,
               earnedStardust: 0,
-              nextBtnText: '再来一局'
-            }), false, 450);
+              nextBtnText: isRandom ? '继续匹配' : '再来一局'
+            }), false, Math.max(450, (st.aiReplayUntil > Date.now() ? (st.aiReplayUntil - Date.now()) : 0) + 450));
           }
         }
       }
@@ -512,11 +958,22 @@ function createWeChatApp(options = {}) {
     roomJoinAnims: {},
     roomExpired: null,
     mySeat: 1,
+    myRating: 1000,
+    myLevel: 1,
+    myTierName: '微光初见',
+    matchmaking: { active: false, ticketRoomId: null, startedAt: 0, waitSec: 0, maxLevelDiff: 1 },
     roomStatus: 'idle',
     destroyed: false,
 
     // Visual animations & pointer
     edgeBorn: {},
+    edgeDur: {},
+    aiReplay: null,
+    aiReplayUntil: 0,
+    queuedDieAnim: null,
+    lastMyEdgeDoneAt: 0,
+    lastOppEdgeScheduledAt: 0,
+    lastRollViaShake: false,
     triAnim: {},
     starMoods: {},
     ripples: [],
@@ -1357,8 +1814,8 @@ function createWeChatApp(options = {}) {
     return active;
   }
 
-  function spawnSparkles(x, y, count = 6) {
-    const now = Date.now();
+  function spawnSparkles(x, y, count = 6, bornOverride = null) {
+    const now = bornOverride != null ? bornOverride : Date.now();
     for (let i = 0; i < count; i++) {
       const ang = (Math.PI * 2 * i) / count + 0.3 * i;
       const spd = 12 + (i % 3) * 6;
@@ -1493,12 +1950,12 @@ function createWeChatApp(options = {}) {
     }
   }
 
-  function spawnShockwave(x, y, rgb, isBig = false) {
+  function spawnShockwave(x, y, rgb, isBig = false, bornOverride = null) {
     st.shockwaves.push({
       x,
       y,
       color: rgb || '217, 134, 98',
-      born: Date.now(),
+      born: bornOverride != null ? bornOverride : Date.now(),
       dur: isBig ? 540 : 420,
       maxR: isBig ? 74 : 52,
       isBig
@@ -1566,8 +2023,13 @@ function createWeChatApp(options = {}) {
     };
     const rivalNames = ['小猫头鹰', '小狐狸', '小刺猬', '小鹿', '小鲸鱼'];
     const defaultOpp = isVersus ? '好友' : rivalNames[((st.stageNum || 1) - 1) % rivalNames.length];
-    const p1Name = isVersus ? getSeatName(1, '你') : cleanDisplayNickname(st.nickname, '你');
-    const p2Name = isVersus ? getSeatName(2, defaultOpp) : defaultOpp;
+    const getSeatLevelTag = (seatNum) => {
+      const f = seatList.find((s) => s && s.seat === seatNum);
+      return f && f.level ? ` Lv.${f.level}` : '';
+    };
+    const isRandom = Boolean(isVersus && st.roomData && st.roomData.isRandomMatch);
+    const p1Name = isVersus ? `${getSeatName(1, '你')}${isRandom ? getSeatLevelTag(1) : ''}` : cleanDisplayNickname(st.nickname, '你');
+    const p2Name = isVersus ? `${getSeatName(2, defaultOpp)}${isRandom ? getSeatLevelTag(2) : ''}` : defaultOpp;
     const now = Date.now();
     st.vsIntro = {
       born: now,
@@ -1576,7 +2038,7 @@ function createWeChatApp(options = {}) {
       p2Name,
       p1Color: getSeatColorForCurrentMode(1).hex,
       p2Color: getSeatColorForCurrentMode(2).hex,
-      title: isVersus ? '星河对决' : `第 ${st.stageNum || 1} 局 · 观星启程`,
+      title: isRandom ? '随机匹配 · 同阶对决' : (isVersus ? '星河对决' : `第 ${st.stageNum || 1} 局 · 观星启程`),
       isVersus
     };
     if (typeof audio.vsCountdown === 'function') {
@@ -1606,6 +2068,7 @@ function createWeChatApp(options = {}) {
     if (!es) return;
     const prevTurn = st.engineState ? st.engineState.turn : null;
     const prevPhase = st.engineState ? st.engineState.phase : null;
+    const prevRolledValue = st.engineState ? (Number(st.engineState.rolledValue) || 0) : 0;
     const turnChanged = prevTurn !== null && prevTurn !== es.turn;
     const phaseChanged = prevPhase !== null && prevPhase !== es.phase;
     const turnOrPhaseChanged = isFresh || turnChanged || phaseChanged;
@@ -1621,6 +2084,15 @@ function createWeChatApp(options = {}) {
     const prevCount = Object.keys(st.edgeBorn).length;
     const coupleActive = isCoupleMatch(es);
     const versusActive = st.mode === 'room' && !coupleActive;
+    const mySeat = getActiveHumanSeat(es);
+
+    const rollEvents = Array.isArray(events)
+      ? events.filter((ev) => ev && (ev.type === 'rolled' || ev.type === 'rerolled') && ev.rolledValue > 0)
+      : [];
+    const myRollEv = rollEvents.find((ev) => (ev.seat || es.turn) === mySeat) || null;
+    const oppRollEv = rollEvents.find((ev) => (ev.seat || es.turn) !== mySeat) || null;
+    const hasRollEvent = rollEvents.length > 0;
+    const hasOppRollEvent = Boolean(oppRollEv);
 
     if (turnOrPhaseChanged) {
       st.selectedStar = null;
@@ -1629,8 +2101,12 @@ function createWeChatApp(options = {}) {
       st.bubbles = [];
       if (es.phase === 'roll') {
         st.rollingInFlight = false;
-        const hasRollEvent = Array.isArray(events) && events.some((ev) => ev && (ev.type === 'rolled' || ev.type === 'rerolled'));
-        if (!hasRollEvent) st.dieAnim = null;
+        const keepActiveDie = Boolean(
+          hasRollEvent ||
+          st.queuedDieAnim ||
+          (st.dieAnim && (st.dieAnim.pending || st.dieAnim.skipped || now < getDieSettleStart(st.dieAnim)))
+        );
+        if (!keepActiveDie) st.dieAnim = null;
       }
     }
 
@@ -1641,6 +2117,12 @@ function createWeChatApp(options = {}) {
 
     if (isFresh) {
       st.edgeBorn = {};
+      st.edgeDur = {};
+      st.aiReplay = null;
+      st.aiReplayUntil = 0;
+      st.queuedDieAnim = null;
+      st.lastMyEdgeDoneAt = 0;
+      st.lastOppEdgeScheduledAt = 0;
       st.triAnim = {};
       st.starMoods = {};
       st.sparkles = [];
@@ -1670,16 +2152,174 @@ function createWeChatApp(options = {}) {
       triggerVsIntro(es, st.mode);
     }
 
+    function resolveRollerDisplayName(rollSeat) {
+      const soloRivals = ['小猫头鹰', '小狐狸', '小刺猬', '小鹿', '小鲸鱼'];
+      if (st.mode === 'couple') {
+        return (st.coupleNames && st.coupleNames[rollSeat - 1]) || (rollSeat === 1 ? '我' : 'TA');
+      }
+      if (rollSeat === mySeat) return '你';
+      if (st.mode === 'room') {
+        const rSeats = (st.roomData && Array.isArray(st.roomData.seats) && st.roomData.seats) || (Array.isArray(es.seats) && es.seats) || [];
+        const found = rSeats.find((s) => s && s.seat === rollSeat && s.name);
+        if (found) return cleanDisplayNickname(found.name, '好友');
+        return '好友';
+      }
+      return soloRivals[((st.stageNum || 1) - 1) % soloRivals.length];
+    }
+
+    // 1. Process roll events FIRST so edge draw timing strictly follows die landing!
+    let oppRollStartAt = now;
+    let oppDieLandAt = 0;
+    if (!isFresh && myRollEv) {
+      const rSeat = myRollEv.seat || mySeat;
+      const rollerName = resolveRollerDisplayName(rSeat);
+      const usedShake = Boolean(st.lastRollViaShake);
+      st.lastRollViaShake = false;
+      if (st.dieAnim && st.dieAnim.pending && st.dieAnim.seat === rSeat) {
+        st.dieAnim.value = myRollEv.rolledValue;
+        st.dieAnim.skipped = Boolean(myRollEv.skipped);
+        st.dieAnim.pending = false;
+        st.dieAnim.rollerName = rollerName;
+        st.dieAnim.settledAt = Math.max(now, st.dieAnim.startedAt + (st.dieAnim.rollMs || DICE_TIMING.rollMs));
+        st.rollingInFlight = false;
+      } else {
+        st.dieAnim = {
+          seat: rSeat,
+          isMe: true,
+          rollerName,
+          viaShake: usedShake,
+          skipped: Boolean(myRollEv.skipped),
+          value: myRollEv.rolledValue,
+          pending: false,
+          startedAt: now,
+          rollMs: DICE_TIMING.rollMs,
+          settleMs: DICE_TIMING.settleMs,
+          holdMs: DICE_TIMING.holdMs,
+          settledAt: now + DICE_TIMING.rollMs,
+          seed: ((now & 0xff) + myRollEv.rolledValue * 17) & 0xff
+        };
+        if (audio && typeof audio.roll === 'function') audio.roll();
+        else if (audio && typeof audio.select === 'function') audio.select();
+      }
+      if (myRollEv.skipped) {
+        const landWait = Math.max(0, getDieSettleStart(st.dieAnim) - now);
+        addTimer(() => {
+          if (st.screen === 'game') showToast(`摇出 ${myRollEv.rolledValue} 步超出剩余可连线，本回合跳过`, 2200);
+        }, landWait);
+      }
+    }
+
+    if (!isFresh && oppRollEv) {
+      const oppSeatNum = oppRollEv.seat || (mySeat === 1 ? 2 : 1);
+      const oppRollerName = resolveRollerDisplayName(oppSeatNum);
+      // If my skipped roll just happened in the same batch, queue AI roll right after my die settles.
+      // If my last pencil stroke is still drawing, give a brief natural breath after my stroke finishes.
+      if (myRollEv && st.dieAnim) {
+        oppRollStartAt = Math.max(now, getDieSettleStart(st.dieAnim) + DICE_TIMING.settleMs + 280);
+      } else if (st.mode === 'room' && !coupleActive && st.lastMyEdgeDoneAt > now) {
+        oppRollStartAt = Math.max(now, st.lastMyEdgeDoneAt + 220);
+      } else {
+        oppRollStartAt = now;
+      }
+      const oppDieObj = {
+        seat: oppSeatNum,
+        isMe: st.mode === 'couple',
+        rollerName: oppRollerName,
+        viaShake: false,
+        skipped: Boolean(oppRollEv.skipped),
+        value: oppRollEv.rolledValue,
+        pending: false,
+        startedAt: oppRollStartAt,
+        rollMs: DICE_TIMING.rollMs,
+        settleMs: DICE_TIMING.settleMs,
+        holdMs: DICE_TIMING.holdMs,
+        settledAt: oppRollStartAt + DICE_TIMING.rollMs,
+        seed: ((now & 0xff) + oppRollEv.rolledValue * 23 + oppSeatNum * 11) & 0xff
+      };
+      oppDieLandAt = oppDieObj.settledAt;
+      if (oppRollStartAt > now + 40) {
+        st.queuedDieAnim = oppDieObj;
+        addTimer(() => {
+          if (st.screen === 'game') promoteQueuedDieIfReady(Date.now());
+        }, oppRollStartAt - now);
+      } else {
+        st.queuedDieAnim = null;
+        st.dieAnim = oppDieObj;
+        if (audio && typeof audio.roll === 'function') audio.roll();
+        else if (audio && typeof audio.select === 'function') audio.select();
+      }
+      if (oppRollEv.skipped) {
+        const landWait = Math.max(0, oppDieLandAt - now);
+        addTimer(() => {
+          if (st.screen === 'game') showToast(`${oppRollerName} 摇出 ${oppRollEv.rolledValue} 步超出可连线，跳过本回合`, 2000);
+        }, landWait);
+      }
+    } else if (!isFresh && st.dieAnim && st.dieAnim.seat !== mySeat && isDieTumblingAt(now, st.dieAnim)) {
+      // Human-vs-human online room: opponent's edge arrived while their rolling die is still mid-air on our screen
+      oppDieLandAt = getDieSettleStart(st.dieAnim);
+    }
+
+    // 2. Schedule edges strictly after opponent's die has landed (never draw a line before the die settles!)
     const nextEdgeKeys = new Set();
+    const newlyAddedEdges = [];
     for (const e of es.edges || []) {
       const k = `${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`;
       nextEdgeKeys.add(k);
       if (st.edgeBorn[k] === undefined) {
-        st.edgeBorn[k] = isFresh ? 0 : now;
+        newlyAddedEdges.push({ edge: e, key: k });
+      }
+    }
+    const newlyAddedOppEdges = newlyAddedEdges.filter((item) => !coupleActive && (item.edge.owner || 1) !== mySeat);
+    const prevOppFloor = (st.mode === 'room' && !coupleActive && (st.lastOppEdgeScheduledAt || 0) > now - AI_EDGE_DRAW_MS)
+      ? (st.lastOppEdgeScheduledAt + AI_EDGE_DRAW_MS + 140)
+      : 0;
+    const staggerOppBatch = Boolean(
+      !isFresh &&
+      st.mode === 'room' &&
+      !coupleActive &&
+      newlyAddedOppEdges.length > 0 &&
+      (hasOppRollEvent || newlyAddedOppEdges.length >= 2 || oppDieLandAt > now || prevOppFloor > now)
+    );
+    let oppBatchIdx = 0;
+    let lastOppEdgeStart = now;
+    const staggeredEdgeStartList = [];
+    const oppEdgeStartList = [];
+    for (const item of newlyAddedEdges) {
+      const isOppEdge = !coupleActive && (item.edge.owner || 1) !== mySeat;
+      if (isFresh) {
+        st.edgeBorn[item.key] = 0;
+        st.edgeDur[item.key] = PLAYER_EDGE_DRAW_MS;
+      } else if (staggerOppBatch && isOppEdge) {
+        const baseStart = hasOppRollEvent
+          ? (oppRollStartAt + AI_POST_ROLL_DELAY_MS)
+          : Math.max(oppDieLandAt > now ? (oppDieLandAt + 240) : (now + 120), prevOppFloor);
+        const startAt = baseStart + oppBatchIdx * AI_BETWEEN_EDGES_BASE_MS;
+        st.edgeBorn[item.key] = startAt;
+        st.edgeDur[item.key] = AI_EDGE_DRAW_MS;
+        staggeredEdgeStartList.push(startAt);
+        oppEdgeStartList.push(startAt);
+        lastOppEdgeStart = startAt;
+        st.lastOppEdgeScheduledAt = Math.max(st.lastOppEdgeScheduledAt || 0, startAt);
+        oppBatchIdx++;
+      } else if (isOppEdge) {
+        const startAt = Math.max(oppDieLandAt > now ? (oppDieLandAt + 240) : now, prevOppFloor);
+        st.edgeBorn[item.key] = startAt;
+        st.edgeDur[item.key] = AI_EDGE_DRAW_MS;
+        oppEdgeStartList.push(startAt);
+        if (startAt > now) staggeredEdgeStartList.push(startAt);
+        lastOppEdgeStart = Math.max(lastOppEdgeStart, startAt);
+        st.lastOppEdgeScheduledAt = Math.max(st.lastOppEdgeScheduledAt || 0, startAt);
+      } else {
+        st.edgeBorn[item.key] = now;
+        st.edgeDur[item.key] = PLAYER_EDGE_DRAW_MS;
+        st.lastMyEdgeDoneAt = Math.max(st.lastMyEdgeDoneAt || 0, now + PLAYER_EDGE_DRAW_MS);
       }
     }
     for (const k of Object.keys(st.edgeBorn)) {
-      if (!nextEdgeKeys.has(k)) delete st.edgeBorn[k];
+      if (!nextEdgeKeys.has(k)) {
+        delete st.edgeBorn[k];
+        if (st.edgeDur) delete st.edgeDur[k];
+      }
     }
 
     let newTriCount = 0;
@@ -1689,60 +2329,83 @@ function createWeChatApp(options = {}) {
     let hasSpecial = false;
     let lastTriCx = 180;
     let lastTriCy = 220;
-    const mySeat = getActiveHumanSeat(es);
+    let latestTriRevealAt = now;
     const nextTriKeys = new Set();
+
+    function getTriClosingEdgeBorn(t) {
+      const k1 = `${Math.min(t.a, t.b)}-${Math.max(t.a, t.b)}`;
+      const k2 = `${Math.min(t.b, t.c)}-${Math.max(t.b, t.c)}`;
+      const k3 = `${Math.min(t.a, t.c)}-${Math.max(t.a, t.c)}`;
+      return Math.max(st.edgeBorn[k1] || 0, st.edgeBorn[k2] || 0, st.edgeBorn[k3] || 0);
+    }
 
     for (const t of es.triangles || []) {
       const k = `${t.a}-${t.b}-${t.c}`;
       nextTriKeys.add(k);
       const prev = st.triAnim[k];
       if (!prev) {
-        st.triAnim[k] = { owner: t.owner, createdAt: isFresh ? 0 : now };
+        const closingBorn = isFresh ? 0 : getTriClosingEdgeBorn(t);
+        const isOppTri = !coupleActive && (t.owner || 1) !== mySeat;
+        const triStartAt = isFresh
+          ? 0
+          : (closingBorn > now
+            ? (closingBorn + AI_TRI_BLOOM_DELAY_MS)
+            : (isOppTri ? (now + AI_TRI_BLOOM_DELAY_MS) : now));
+        if (triStartAt > latestTriRevealAt) latestTriRevealAt = triStartAt;
+        const triDelayMs = Math.max(0, triStartAt - now);
+        st.triAnim[k] = { owner: t.owner, createdAt: triStartAt };
         if (!isFresh) {
           newTriCount++;
           if (t.owner === mySeat) playerNewTris++;
           if (t.hasGold || (t.pulsarIds && t.pulsarIds.length)) hasSpecial = true;
-          setStarMood(t.a, 'happy', 320, 0);
-          setStarMood(t.b, 'happy', 320, 0);
-          setStarMood(t.c, 'happy', 320, 0);
+          setStarMood(t.a, 'happy', 320, triDelayMs);
+          setStarMood(t.b, 'happy', 320, triDelayMs);
+          setStarMood(t.c, 'happy', 320, triDelayMs);
           if (t.cx != null && t.cy != null) {
             lastTriCx = t.cx;
             lastTriCy = t.cy;
             const seatCol = getSeatColorForCurrentMode(t.owner || es.turn);
-            spawnSparkles(t.cx, t.cy, coupleActive ? 8 : 6);
-            st.ripples.push({ x: t.cx, y: t.cy, color: seatCol.rgb, born: now });
+            spawnSparkles(t.cx, t.cy, coupleActive ? 8 : 6, triStartAt);
+            st.ripples.push({ x: t.cx, y: t.cy, color: seatCol.rgb, born: triStartAt });
             if (!coupleActive) {
-              st.popups.push({ x: t.cx, y: t.cy, text: `+${t.points || 1}`, color: seatCol.hex, born: now, life: 900 });
+              st.popups.push({ x: t.cx, y: t.cy, text: `+${t.points || 1}`, color: seatCol.hex, born: triStartAt, life: 900 });
             }
           }
         }
       } else if (prev.owner !== t.owner) {
+        const closingBorn = getTriClosingEdgeBorn(t);
+        const isOppFlip = !coupleActive && (t.owner || 1) !== mySeat;
+        const flipStartAt = closingBorn > now
+          ? (closingBorn + AI_TRI_BLOOM_DELAY_MS)
+          : (isOppFlip ? (now + AI_TRI_BLOOM_DELAY_MS) : now);
+        if (flipStartAt > latestTriRevealAt) latestTriRevealAt = flipStartAt;
+        const flipDelayMs = Math.max(0, flipStartAt - now);
         assimilatedCount++;
         if (t.owner === mySeat) playerAssimilated++;
         st.triAnim[k] = {
           owner: t.owner,
           prevOwner: prev.owner,
           createdAt: prev.createdAt,
-          flippedAt: now
+          flippedAt: flipStartAt
         };
         if (coupleActive) {
-          setStarMood(t.a, 'happy', 420, 0);
-          setStarMood(t.b, 'happy', 420, 0);
-          setStarMood(t.c, 'happy', 420, 0);
+          setStarMood(t.a, 'happy', 420, flipDelayMs);
+          setStarMood(t.b, 'happy', 420, flipDelayMs);
+          setStarMood(t.c, 'happy', 420, flipDelayMs);
           if (t.cx != null && t.cy != null) {
             lastTriCx = t.cx;
             lastTriCy = t.cy;
-            st.resonanceHalos.push({ x: t.cx, y: t.cy, born: now, life: 1200 });
-            spawnSparkles(t.cx, t.cy, 8);
+            st.resonanceHalos.push({ x: t.cx, y: t.cy, born: flipStartAt, life: 1200 });
+            spawnSparkles(t.cx, t.cy, 8, flipStartAt);
           }
         } else {
-          setStarMood(t.a, 'sad', 200, 0); setStarMood(t.a, 'happy', 300, 200);
-          setStarMood(t.b, 'sad', 200, 0); setStarMood(t.b, 'happy', 300, 200);
-          setStarMood(t.c, 'sad', 200, 0); setStarMood(t.c, 'happy', 300, 200);
+          setStarMood(t.a, 'sad', 200, flipDelayMs); setStarMood(t.a, 'happy', 300, flipDelayMs + 200);
+          setStarMood(t.b, 'sad', 200, flipDelayMs); setStarMood(t.b, 'happy', 300, flipDelayMs + 200);
+          setStarMood(t.c, 'sad', 200, flipDelayMs); setStarMood(t.c, 'happy', 300, flipDelayMs + 200);
           if (t.cx != null && t.cy != null) {
             lastTriCx = t.cx;
             lastTriCy = t.cy;
-            spawnSparkles(t.cx, t.cy, 6);
+            spawnSparkles(t.cx, t.cy, 6, flipStartAt);
           }
         }
       }
@@ -1751,20 +2414,6 @@ function createWeChatApp(options = {}) {
       if (!st.matchHighlights) st.matchHighlights = { maxComboInMove: 0, maxAssimilateInMove: 0 };
       if (playerNewTris > st.matchHighlights.maxComboInMove) st.matchHighlights.maxComboInMove = playerNewTris;
       if (playerAssimilated > st.matchHighlights.maxAssimilateInMove) st.matchHighlights.maxAssimilateInMove = playerAssimilated;
-      if (es.phase === 'ended' && !st.endPauseAt) {
-        st.endPauseAt = now;
-        st.endPauseMs = coupleActive ? 600 : (versusActive ? FINALE_SLOWMO_MS : 450);
-        if (typeof audio.pauseMusicBeat === 'function') audio.pauseMusicBeat(320);
-        if (versusActive && !st.finaleFocus) {
-          st.finaleFocus = {
-            born: now,
-            dur: FINALE_SLOWMO_MS,
-            x: lastTriCx || 180,
-            y: lastTriCy || 220,
-            color: getSeatColorForCurrentMode(es.winner || mySeat).rgb
-          };
-        }
-      }
     }
     for (const k of Object.keys(st.triAnim)) {
       if (!nextTriKeys.has(k)) delete st.triAnim[k];
@@ -1781,12 +2430,30 @@ function createWeChatApp(options = {}) {
       const oppAssimilated = assimilatedCount > playerAssimilated;
       const oppClaimed = newTriCount > playerNewTris;
       const waveCol = getSeatColorForCurrentMode(oppClaimed || oppAssimilated ? (mySeat === 1 ? 2 : 1) : mySeat).rgb;
+      const fxBorn = latestTriRevealAt > now ? latestTriRevealAt : now;
+      const fxDelayMs = Math.max(0, fxBorn - now);
+      const runAtFx = (fn) => {
+        if (fxDelayMs > 0) {
+          addTimer(() => { if (st.screen === 'game') fn(); }, fxDelayMs);
+        } else {
+          fn();
+        }
+      };
+
+      if (staggerOppBatch && staggeredEdgeStartList.length > 0) {
+        for (const startTs of staggeredEdgeStartList) {
+          const waitMs = Math.max(0, startTs - now);
+          addTimer(() => {
+            if (st.screen === 'game' && audio && typeof audio.line === 'function') audio.line();
+          }, waitMs);
+        }
+      }
 
       if (assimilatedCount > 0) {
-        spawnShockwave(lastTriCx, lastTriCy, waveCol, true);
+        spawnShockwave(lastTriCx, lastTriCy, waveCol, true, fxBorn);
         if (coupleActive) {
           st.coupleResonanceCount = (st.coupleResonanceCount || 0) + assimilatedCount;
-          audio.claim(2, true);
+          runAtFx(() => audio.claim(2, true));
           spawnLoveMotes(lastTriCx, lastTriCy, 4);
           if (Adapter) Adapter.vibrate('light', wxEnv);
           const whispers = ['星轨交汇', '心有灵犀', '星光共鸣'];
@@ -1796,65 +2463,74 @@ function createWeChatApp(options = {}) {
             y: Math.max(46, lastTriCy - 12),
             text: `✦ ${whisper}`,
             color: '#C96E7E',
-            born: now,
+            born: fxBorn,
             life: 1200
           });
         } else {
-          audio.assimilate();
-          if (oppAssimilated) {
-            st.stealVignette = { born: now, dur: STEAL_VIGNETTE_MS };
-          }
-          if (versusActive) {
-            triggerBoardShake(oppAssimilated ? 2.8 : 2.3, 115);
-            if (wxEnv && typeof wxEnv.vibrateShort === 'function') {
-              try { wxEnv.vibrateShort({ type: 'medium' }); } catch (_) {}
+          runAtFx(() => {
+            audio.assimilate();
+            if (oppAssimilated) {
+              st.stealVignette = { born: Date.now(), dur: STEAL_VIGNETTE_MS };
+            }
+            if (versusActive) {
+              triggerBoardShake(oppAssimilated ? 2.8 : 2.3, 115);
+              if (wxEnv && typeof wxEnv.vibrateShort === 'function') {
+                try { wxEnv.vibrateShort({ type: 'medium' }); } catch (_) {}
+              } else if (Adapter) {
+                Adapter.vibrate('medium', wxEnv);
+              }
             } else if (Adapter) {
               Adapter.vibrate('medium', wxEnv);
             }
+            showToast(versusActive ? `反同化成功！翻转 ${assimilatedCount} 处星域` : `星域同化！翻转 ${assimilatedCount} 处三角`);
+          });
+          if (versusActive) {
             st.popups.push({
               x: lastTriCx,
               y: Math.max(46, lastTriCy - 16),
               text: assimilatedCount >= 2 ? `反同化 ×${assimilatedCount}!` : '反同化!',
               color: '#F4E8C1',
-              born: now,
+              born: fxBorn,
               life: 1150
             });
-          } else if (Adapter) {
-            Adapter.vibrate('medium', wxEnv);
           }
           if (!versusActive && st.mode !== 'tutorial') {
             aiChatter.trigger(oppAssimilated ? 'tight' : 'steal', now, (es.edges || []).length);
           }
-          showToast(versusActive ? `反同化成功！翻转 ${assimilatedCount} 处星域` : `星域同化！翻转 ${assimilatedCount} 处三角`);
         }
       } else if (newTriCount > 0) {
-        if (!st.firstBloomPlayed) {
-          st.firstBloomPlayed = true;
-          if (typeof audio.firstBloomChord === 'function') audio.firstBloomChord();
-        }
-        audio.claim(newTriCount, hasSpecial || (versusActive && newTriCount >= 2));
-        spawnShockwave(lastTriCx, lastTriCy, waveCol, newTriCount >= 2);
+        const claimSpecial = hasSpecial || (versusActive && newTriCount >= 2);
+        runAtFx(() => {
+          if (!st.firstBloomPlayed) {
+            st.firstBloomPlayed = true;
+            if (typeof audio.firstBloomChord === 'function') audio.firstBloomChord();
+          }
+          audio.claim(newTriCount, claimSpecial);
+          if (versusActive && newTriCount >= 2) {
+            triggerBoardShake(2.2, 110);
+            if (wxEnv && typeof wxEnv.vibrateShort === 'function') {
+              try { wxEnv.vibrateShort({ type: 'medium' }); } catch (_) {}
+            } else if (Adapter) {
+              Adapter.vibrate('medium', wxEnv);
+            }
+            showToast(`一笔双响！连夺 ${newTriCount} 处星域`);
+          } else if (Adapter) {
+            Adapter.vibrate('medium', wxEnv);
+          }
+        });
+        spawnShockwave(lastTriCx, lastTriCy, waveCol, newTriCount >= 2, fxBorn);
         if (coupleActive) {
           spawnLoveMotes(lastTriCx, lastTriCy, 3);
         }
         if (versusActive && newTriCount >= 2) {
-          triggerBoardShake(2.2, 110);
-          if (wxEnv && typeof wxEnv.vibrateShort === 'function') {
-            try { wxEnv.vibrateShort({ type: 'medium' }); } catch (_) {}
-          } else if (Adapter) {
-            Adapter.vibrate('medium', wxEnv);
-          }
           st.popups.push({
             x: lastTriCx,
             y: Math.max(46, lastTriCy - 16),
             text: newTriCount >= 3 ? `一笔${newTriCount}响!` : '一笔双响!',
             color: '#F0CA74',
-            born: now,
+            born: fxBorn,
             life: 1150
           });
-          showToast(`一笔双响！连夺 ${newTriCount} 处星域`);
-        } else if (Adapter) {
-          Adapter.vibrate('medium', wxEnv);
         }
         if (!versusActive && !coupleActive && st.mode !== 'tutorial') {
           const lit = (es.triangles || []).length;
@@ -1862,45 +2538,104 @@ function createWeChatApp(options = {}) {
           const ev = (target - lit <= 3) ? 'tight' : (!oppClaimed && newTriCount >= 2 ? 'steal' : null);
           if (ev) aiChatter.trigger(ev, now, lit);
         }
-      } else if (nextEdgeKeys.size > prevCount) {
+      } else if (nextEdgeKeys.size > prevCount && !staggerOppBatch) {
         audio.line();
       }
+      // Unified visual replay window so opponent/AI roll, lines, triangles & turn handoff stay 100% locked in sync
+      if (!coupleActive) {
+        const oppTriVisualEnd = (newTriCount > playerNewTris || assimilatedCount > playerAssimilated)
+          ? Math.max(latestTriRevealAt + 280, lastOppEdgeStart + AI_EDGE_DRAW_MS + 140)
+          : (lastOppEdgeStart + AI_EDGE_DRAW_MS + 140);
+        if (staggerOppBatch && oppEdgeStartList.length > 0) {
+          const replaySeat = oppRollEv
+            ? (oppRollEv.seat || (mySeat === 1 ? 2 : 1))
+            : ((newlyAddedOppEdges[0] && newlyAddedOppEdges[0].edge.owner) || (mySeat === 1 ? 2 : 1));
+          const untilTs = Math.max(
+            oppTriVisualEnd,
+            oppDieLandAt > 0 ? (oppDieLandAt + DICE_TIMING.settleMs) : 0
+          );
+          const mergeExisting = Boolean(
+            !oppRollEv &&
+            st.aiReplay &&
+            st.aiReplay.seat === replaySeat &&
+            st.aiReplay.until > now
+          );
+          const mergedStarts = mergeExisting
+            ? (st.aiReplay.edgeStarts || []).concat(oppEdgeStartList)
+            : oppEdgeStartList.slice();
+          const mergedUntil = mergeExisting ? Math.max(st.aiReplay.until, untilTs) : untilTs;
+          st.aiReplay = {
+            seat: replaySeat,
+            rolledValue: oppRollEv
+              ? oppRollEv.rolledValue
+              : Math.max(prevRolledValue, mergeExisting ? (st.aiReplay.rolledValue || 0) : 0, mergedStarts.length),
+            skipped: Boolean(oppRollEv && oppRollEv.skipped),
+            rollStartAt: oppRollEv ? oppRollStartAt : (mergeExisting ? (st.aiReplay.rollStartAt || 0) : 0),
+            rollDoneAt: oppDieLandAt || (mergeExisting ? (st.aiReplay.rollDoneAt || 0) : 0),
+            edgeStarts: mergedStarts,
+            until: mergedUntil
+          };
+          st.aiReplayUntil = mergedUntil;
+        } else if (oppRollEv && oppRollEv.skipped && (es.turn === mySeat || es.phase === 'ended')) {
+          const replaySeat = oppRollEv.seat || (mySeat === 1 ? 2 : 1);
+          const untilTs = oppDieLandAt + DICE_TIMING.settleMs + 360;
+          st.aiReplay = {
+            seat: replaySeat,
+            rolledValue: oppRollEv.rolledValue,
+            skipped: true,
+            rollStartAt: oppRollStartAt,
+            rollDoneAt: oppDieLandAt,
+            edgeStarts: [],
+            until: untilTs
+          };
+          st.aiReplayUntil = untilTs;
+        } else if (newlyAddedOppEdges.length > 0 && (es.turn === mySeat || es.phase === 'ended')) {
+          // Solo AI or online opponent just drew their FINAL line and engine already handed turn back to me:
+          // hold visual turn/input until their final pencil stroke & triangle bloom finish cleanly!
+          const replaySeat = (newlyAddedOppEdges[0] && newlyAddedOppEdges[0].edge.owner) || (mySeat === 1 ? 2 : 1);
+          const mergeExisting = Boolean(st.aiReplay && st.aiReplay.seat === replaySeat && st.aiReplay.until > now);
+          const mergedStarts = mergeExisting
+            ? (st.aiReplay.edgeStarts || []).concat(oppEdgeStartList)
+            : oppEdgeStartList.slice();
+          const mergedUntil = mergeExisting ? Math.max(st.aiReplay.until, oppTriVisualEnd) : oppTriVisualEnd;
+          st.aiReplay = {
+            seat: replaySeat,
+            rolledValue: Math.max(1, prevRolledValue || (mergeExisting ? st.aiReplay.rolledValue : 0) || mergedStarts.length),
+            skipped: false,
+            rollStartAt: mergeExisting ? (st.aiReplay.rollStartAt || 0) : 0,
+            rollDoneAt: mergeExisting ? (st.aiReplay.rollDoneAt || 0) : 0,
+            edgeStarts: mergedStarts,
+            until: mergedUntil
+          };
+          st.aiReplayUntil = mergedUntil;
+        }
+      }
+
+      if (es.phase === 'ended' && !st.endPauseAt) {
+        const finaleStartAt = (st.aiReplay && st.aiReplay.until > now) ? st.aiReplay.until : now;
+        st.endPauseAt = finaleStartAt;
+        st.endPauseMs = coupleActive ? 600 : (versusActive ? FINALE_SLOWMO_MS : 450);
+        const finaleWaitMs = Math.max(0, finaleStartAt - now);
+        if (finaleWaitMs > 0) {
+          addTimer(() => {
+            if (st.screen === 'game' && typeof audio.pauseMusicBeat === 'function') audio.pauseMusicBeat(320);
+          }, finaleWaitMs);
+        } else if (typeof audio.pauseMusicBeat === 'function') {
+          audio.pauseMusicBeat(320);
+        }
+        if (versusActive && !st.finaleFocus) {
+          st.finaleFocus = {
+            born: finaleStartAt,
+            dur: FINALE_SLOWMO_MS,
+            x: lastTriCx || 180,
+            y: lastTriCy || 220,
+            color: getSeatColorForCurrentMode(es.winner || mySeat).rgb
+          };
+        }
+      }
+
       if (Array.isArray(events)) {
         for (const ev of events) {
-          if (ev && (ev.type === 'rolled' || ev.type === 'rerolled') && ev.rolledValue > 0) {
-            const rollSeat = ev.seat || es.turn;
-            let rollerName = rollSeat === mySeat ? '你' : (st.mode === 'room' ? '好友' : 'AI');
-            if (st.mode === 'couple') {
-              rollerName = (st.coupleNames && st.coupleNames[rollSeat - 1]) || (rollSeat === 1 ? '我' : 'TA');
-            } else if (st.mode === 'room' && rollSeat !== mySeat) {
-              const rSeats = (st.roomData && Array.isArray(st.roomData.seats) && st.roomData.seats) || (Array.isArray(es.seats) && es.seats) || [];
-              const found = rSeats.find((s) => s && s.seat === rollSeat && s.name);
-              if (found) rollerName = cleanDisplayNickname(found.name, '好友');
-            }
-            if (st.dieAnim && st.dieAnim.pending && st.dieAnim.seat === rollSeat) {
-              st.dieAnim.value = ev.rolledValue;
-              st.dieAnim.pending = false;
-              st.dieAnim.rollerName = rollerName;
-              st.dieAnim.settledAt = Math.max(now, st.dieAnim.startedAt + (st.dieAnim.rollMs || 360));
-              st.rollingInFlight = false;
-            } else {
-              st.dieAnim = {
-                seat: rollSeat,
-                isMe: st.mode === 'couple' ? true : (rollSeat === mySeat),
-                rollerName,
-                value: ev.rolledValue,
-                pending: false,
-                startedAt: now,
-                rollMs: 360,
-                settleMs: 240,
-                holdMs: 340,
-                settledAt: now + 360,
-                seed: ((now & 0xff) + ev.rolledValue * 17) & 0xff
-              };
-              if (audio && typeof audio.roll === 'function') audio.roll();
-              else if (audio && typeof audio.select === 'function') audio.select();
-            }
-          }
           if (ev && ev.type === 'burst_shatter') showToast('破局星爆：震断一条孤立连线！');
           if (ev && ev.type === 'twin_resonance') showToast('双子星共鸣：免费加画一条邻边！');
           if (ev && ev.type === 'void_steal') showToast('噬星漩涡：吸取对手 1 分！');
@@ -1918,6 +2653,7 @@ function createWeChatApp(options = {}) {
       }
     }
     updateDynamicMusic(es);
+    syncShakeListener();
   }
 
   async function refreshProfile() {
@@ -1925,6 +2661,7 @@ function createWeChatApp(options = {}) {
       const prof = await transport.fetchProfile(st.userId);
       if (!prof) return;
       if (prof.user && prof.user.nickname) st.nickname = prof.user.nickname;
+      if (prof.user) applyUserLevelMeta(prof.user);
       st.activeRun = prof.activeRun || null;
       if (prof.collection) st.collection = prof.collection;
       if (prof.honors) st.honors = prof.honors;
@@ -2134,14 +2871,21 @@ function createWeChatApp(options = {}) {
     syncFromEngineState(es, [], true);
   }
 
+  function computeHumanAiEdgeDelay(es, scoredThisMove = false) {
+    const edgesLen = (es && Array.isArray(es.edges)) ? es.edges.length : 0;
+    const seedVal = (es && Number(es.seed)) || 1;
+    const jitter = Math.abs((edgesLen * 97 + seedVal * 31) % AI_BETWEEN_EDGES_JITTER_MS);
+    return AI_BETWEEN_EDGES_BASE_MS + jitter + (scoredThisMove ? AI_AFTER_CLAIM_EXTRA_MS : 0);
+  }
+
   function scheduleAiTurn(customDelay) {
     if (!st.engineState || st.screen !== 'game' || st.engineState.phase === 'ended' || st.engineState.turn !== 2) {
       return;
     }
-    const cfg = st.engineState.config || {};
+    const isRolling = st.engineState.phase === 'roll';
     const delay = typeof customDelay === 'number'
       ? customDelay
-      : Math.max(650, Math.min(900, cfg.thinkDelayMs || 750));
+      : (isRolling ? AI_PRE_ROLL_DELAY_MS : computeHumanAiEdgeDelay(st.engineState, false));
     addTimer(() => {
       const es = st.engineState;
       if (!es || st.screen !== 'game' || es.phase === 'ended' || es.turn !== 2) return;
@@ -2156,7 +2900,7 @@ function createWeChatApp(options = {}) {
         if (es.phase === 'ended') {
           onMatchEnded();
         } else if (es.turn === 2 && es.phase === 'draw') {
-          scheduleAiTurn(1100);
+          scheduleAiTurn(AI_POST_ROLL_DELAY_MS);
         }
         return;
       }
@@ -2169,16 +2913,20 @@ function createWeChatApp(options = {}) {
           onMatchEnded();
           return;
         }
+        const prevTrisCount = Array.isArray(es.triangles) ? es.triangles.length : 0;
         const act = Object.assign({ seat: 2 }, mv);
         const out = Engine.applyAction(es, act);
+        let scoredThisMove = false;
         if (out && out.ok) {
           st.actionLog.push(act);
+          const nextTrisCount = Array.isArray(es.triangles) ? es.triangles.length : 0;
+          scoredThisMove = nextTrisCount > prevTrisCount || (Array.isArray(out.events) && out.events.some((ev) => ev && (ev.type === 'claim' || ev.type === 'assimilate')));
           syncFromEngineState(es, out.events, false);
         }
         if (es.phase === 'ended') {
           onMatchEnded();
         } else if (es.turn === 2) {
-          scheduleAiTurn();
+          scheduleAiTurn(computeHumanAiEdgeDelay(es, scoredThisMove));
         }
       }
     }, delay);
@@ -2480,8 +3228,10 @@ function createWeChatApp(options = {}) {
       showNow();
       return;
     }
-    const targetPause = pauseMs != null ? pauseMs : (st.endPauseMs || 450);
-    const elapsed = st.endPauseAt ? (Date.now() - st.endPauseAt) : 0;
+    const nowMs = Date.now();
+    const replayRemain = (st.aiReplay && st.aiReplay.until > nowMs) ? (st.aiReplay.until - nowMs + 220) : 0;
+    const targetPause = Math.max(pauseMs != null ? pauseMs : (st.endPauseMs || 450), replayRemain);
+    const elapsed = st.endPauseAt ? (nowMs - st.endPauseAt) : 0;
     const remainMs = Math.max(0, targetPause - elapsed);
     if (remainMs <= 0) {
       showNow();
@@ -2750,10 +3500,12 @@ function createWeChatApp(options = {}) {
       if (es.turn !== mySeat) return false;
       const roomAct = Object.assign({}, action, { seat: mySeat });
 
-      // 1. Parallel dice roll animation (360ms elastic tumble) + cloud request
+      // 1. Parallel realistic dice roll animation + cloud request
       if (roomAct.type === 'roll') {
         if (es.phase !== 'roll' || st.rollingInFlight) return false;
         const rollStartedAt = Date.now();
+        const usedShake = Boolean(st.lastRollViaShake);
+        st.lastRollViaShake = false;
         st.rollingInFlight = true;
         st.selectedStar = null;
         st.pointer.dragging = false;
@@ -2761,12 +3513,13 @@ function createWeChatApp(options = {}) {
           seat: mySeat,
           isMe: true,
           rollerName: '你',
+          viaShake: usedShake,
           value: null,
           pending: true,
           startedAt: rollStartedAt,
-          rollMs: 360,
-          settleMs: 240,
-          holdMs: 340,
+          rollMs: DICE_TIMING.rollMs,
+          settleMs: DICE_TIMING.settleMs,
+          holdMs: DICE_TIMING.holdMs,
           seed: (rollStartedAt & 0xff)
         };
         if (audio && typeof audio.roll === 'function') audio.roll();
@@ -2797,7 +3550,7 @@ function createWeChatApp(options = {}) {
             const nowMs = Date.now();
             st.dieAnim.value = rolledVal;
             st.dieAnim.pending = false;
-            st.dieAnim.settledAt = Math.max(nowMs, rollStartedAt + (st.dieAnim.rollMs || 360));
+            st.dieAnim.settledAt = Math.max(nowMs, rollStartedAt + (st.dieAnim.rollMs || DICE_TIMING.rollMs));
           }
         }).catch(() => {
           st.rollingInFlight = false;
@@ -2848,7 +3601,7 @@ function createWeChatApp(options = {}) {
                 st.mode === 'room' &&
                 !matchesLocalRenderedBoard(st.engineState, cloudMatch)
               ) {
-                syncFromEngineState(cloudMatch, [], false);
+                syncFromEngineState(cloudMatch, Array.isArray(res.events) ? res.events : [], false);
               }
             }
             return;
@@ -2897,7 +3650,10 @@ function createWeChatApp(options = {}) {
     if (es.phase === 'ended') {
       onMatchEnded();
     } else if (es.turn === 2 && st.mode !== 'couple') {
-      scheduleAiTurn();
+      const wasSkippedRoll = Array.isArray(out.events) && out.events.some(
+        (ev) => ev && (ev.type === 'rolled' || ev.type === 'rerolled') && ev.skipped
+      );
+      scheduleAiTurn(wasSkippedRoll ? (DICE_TIMING.rollMs + DICE_TIMING.settleMs + 420) : undefined);
     }
     return true;
   }
@@ -3027,6 +3783,9 @@ function createWeChatApp(options = {}) {
     match_in_progress: '对局已在进行中',
     match_not_playing: '当前对局未在进行中',
     room_not_waiting: '对局已开始，无法修改星局设置',
+    match_ticket_expired: '匹配已超时，请重新点击匹配',
+    start_random_match_failed: '匹配通道繁忙，请稍后重试',
+    already_matched: '已匹配成功，正在进入对局',
     not_host: '仅发起人可执行此操作',
     not_enough_players: '至少需要 2 位玩家才能开始',
     cannot_evict_human: '无法减少人数，请先等待玩家离开'
@@ -3330,9 +4089,12 @@ function createWeChatApp(options = {}) {
     }
   }
 
+  const DEFAULT_PLACEHOLDER_NICK_RE = /^(微信用户|星旅人\d*|星旅[·•].+)$/;
+
   function isValidWeChatNickname(name) {
     const clean = String(name || '').trim();
-    return Boolean(clean && clean !== '微信用户' && clean !== '星旅人');
+    if (!clean) return false;
+    return !DEFAULT_PLACEHOLDER_NICK_RE.test(clean);
   }
 
   async function applyResolvedNickname(rawName, opts = {}) {
@@ -3388,6 +4150,7 @@ function createWeChatApp(options = {}) {
 
   let wxUserInfoBtn = null;
   let wxUserInfoBtnRect = null;
+  let wxUserInfoBtnMeta = null;
   let desiredWxAuthRect = null;
 
   function destroyWxUserInfoButton() {
@@ -3398,28 +4161,37 @@ function createWeChatApp(options = {}) {
       } catch (_) {}
       wxUserInfoBtn = null;
       wxUserInfoBtnRect = null;
+      wxUserInfoBtnMeta = null;
     }
   }
 
-  function syncWxUserInfoButton(rect) {
-    if (!rect || !wxEnv || typeof wxEnv.createUserInfoButton !== 'function') {
+  function syncWxUserInfoButton(spec) {
+    if (!spec || !wxEnv || typeof wxEnv.createUserInfoButton !== 'function') {
       destroyWxUserInfoButton();
       return;
     }
     const r = {
-      left: Math.round(rect.left),
-      top: Math.round(rect.top),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height)
+      left: Math.round(spec.left),
+      top: Math.round(spec.top),
+      width: Math.round(spec.width),
+      height: Math.round(spec.height)
+    };
+    const meta = {
+      tag: spec.tag || 'default',
+      fallbackToEdit: spec.fallbackToEdit !== false,
+      onAfterTap: typeof spec.onAfterTap === 'function' ? spec.onAfterTap : null
     };
     if (
       wxUserInfoBtn &&
       wxUserInfoBtnRect &&
+      wxUserInfoBtnMeta &&
+      wxUserInfoBtnMeta.tag === meta.tag &&
       Math.abs(wxUserInfoBtnRect.left - r.left) <= 2 &&
       Math.abs(wxUserInfoBtnRect.top - r.top) <= 2 &&
       Math.abs(wxUserInfoBtnRect.width - r.width) <= 2 &&
       Math.abs(wxUserInfoBtnRect.height - r.height) <= 2
     ) {
+      wxUserInfoBtnMeta = meta;
       return;
     }
     destroyWxUserInfoButton();
@@ -3446,19 +4218,29 @@ function createWeChatApp(options = {}) {
       if (!btn) return;
       wxUserInfoBtn = btn;
       wxUserInfoBtnRect = r;
+      wxUserInfoBtnMeta = meta;
       if (typeof btn.onTap === 'function') {
         btn.onTap((res) => {
+          const activeMeta = wxUserInfoBtnMeta || meta;
           audio.select();
           const nick = res && res.userInfo && res.userInfo.nickName;
+          const gotAnonWx = Boolean(res && res.userInfo && String(nick || '').trim() === '微信用户');
           if (isValidWeChatNickname(nick)) {
             st.wxAuthDeclined = false;
             destroyWxUserInfoButton();
-            applyResolvedNickname(nick);
+            Promise.resolve(applyResolvedNickname(nick)).finally(() => {
+              if (activeMeta && typeof activeMeta.onAfterTap === 'function') activeMeta.onAfterTap(true);
+            });
           } else {
             st.wxAuthDeclined = true;
             destroyWxUserInfoButton();
-            showToast('可手动输入你的观星昵称～');
-            handleNicknameEditTap();
+            if (activeMeta && typeof activeMeta.onAfterTap === 'function') {
+              activeMeta.onAfterTap(false);
+            }
+            if (!activeMeta || activeMeta.fallbackToEdit) {
+              showToast(gotAnonWx ? '微信未返回昵称，可手动输入观星名～' : '可手动输入你的观星昵称～');
+              handleNicknameEditTap();
+            }
           }
         });
       }
@@ -3874,6 +4656,17 @@ function createWeChatApp(options = {}) {
       ctx.fillText(item.label, item.cx, rowCenterY + 14);
       ctx.restore();
       hits.addRect(item.id, item.cx - 24, rowCenterY - 22, 48, 48, item.onTap);
+      if (item.id === 'home_lb' && !st.modal && !isValidWeChatNickname(st.nickname) && !st.wxAuthDeclined) {
+        desiredWxAuthRect = {
+          tag: 'home_lb',
+          left: item.cx - 24,
+          top: rowCenterY - 22,
+          width: 48,
+          height: 48,
+          fallbackToEdit: false,
+          onAfterTap: () => { openLeaderboardModal('daily'); }
+        };
+      }
     }
 
     // 2. Sculptural quiet centerpiece in pure deep-blue sky: 3 luminous celestial stars & gossamer gold threads
@@ -4115,11 +4908,23 @@ function createWeChatApp(options = {}) {
       ctx.restore();
     }
 
+    promoteQueuedDieIfReady(now);
+    if (st.aiReplay && now >= st.aiReplay.until) {
+      st.aiReplay = null;
+      st.aiReplayUntil = 0;
+    } else if (st.aiReplayUntil && now >= st.aiReplayUntil) {
+      st.aiReplayUntil = 0;
+    }
+    const aiReplayActive = isAiReplayActiveAt(now);
+    const displayTurn = (aiReplayActive && st.aiReplay && st.aiReplay.seat) ? st.aiReplay.seat : es.turn;
+    const displayEnded = es.phase === 'ended' && !aiReplayActive;
+    const visMetrics = computeVisibleBoardMetrics(es, now);
+
     // Row 2: Clean 3-column HUD strip with clear Nickname / Score hierarchy & turn focus
     const stripY = layout.stripY;
     const stripMidY = stripY + 22;
-    const litTris = (es.triangles || []).length;
-    const targetTris = Math.max(litTris, es.totalTargetTris || 1);
+    const litTris = visMetrics.litTris;
+    const targetTris = Math.max((es.triangles || []).length, es.totalTargetTris || 1);
     const remain = Math.max(0, targetTris - litTris);
     const seatList = (st.mode === 'room' && st.roomData && Array.isArray(st.roomData.seats)) ? st.roomData.seats : (Array.isArray(es.seats) ? es.seats : []);
     const getSeatLabel = (seatNum, fallback) => {
@@ -4139,8 +4944,8 @@ function createWeChatApp(options = {}) {
     ctx.save();
     ctx.textBaseline = 'middle';
     if (isVersus || isCouple) {
-      const p1Score = (es.scores && es.scores[1]) || 0;
-      const p2Score = (es.scores && es.scores[2]) || 0;
+      const p1Score = (visMetrics.scores && visMetrics.scores[1]) || 0;
+      const p2Score = (visMetrics.scores && visMetrics.scores[2]) || 0;
       const p1ColObj = isCouple ? { hex: '#EA9C98', rgb: '234, 156, 152' } : getSeatColorForCurrentMode(1);
       const p2ColObj = isCouple ? { hex: '#C5B0D4', rgb: '197, 176, 212' } : getSeatColorForCurrentMode(2);
       const hudBoxW = Math.min(118, Math.floor((viewW - 124) / 2));
@@ -4151,9 +4956,9 @@ function createWeChatApp(options = {}) {
       const p1Label = fitLabel(cleanDisplayNickname(getSeatLabel(1, isCouple ? '我' : '赤陶'), isCouple ? '我' : '赤陶'), maxNickPx);
       const p2Label = fitLabel(cleanDisplayNickname(getSeatLabel(2, isCouple ? 'TA' : '松石'), isCouple ? 'TA' : '松石'), maxNickPx);
 
-      const isEnded = es.phase === 'ended';
-      const p1Active = !isEnded && es.turn === 1;
-      const p2Active = !isEnded && es.turn === 2;
+      const isEnded = displayEnded;
+      const p1Active = !isEnded && displayTurn === 1;
+      const p2Active = !isEnded && displayTurn === 2;
       const breath = 0.5 + 0.5 * Math.sin(now * 0.005);
       const nameY = stripY + 12;
       const scoreY = stripY + 32;
@@ -4222,15 +5027,15 @@ function createWeChatApp(options = {}) {
       ctx.restore();
     } else {
       // Solo mode: Crystal-clear color-coded match scoreboard (● 你 N  |  剩 X 格  |  M 对手 ●)
-      const p1Score = (es.scores && es.scores[1]) || 0;
-      const p2Score = (es.scores && es.scores[2]) || 0;
+      const p1Score = (visMetrics.scores && visMetrics.scores[1]) || 0;
+      const p2Score = (visMetrics.scores && visMetrics.scores[2]) || 0;
       const p1ColObj = getSeatColorForCurrentMode(1);
       const p2ColObj = getSeatColorForCurrentMode(2);
       const rivalNames = ['小猫头鹰', '小狐狸', '小刺猬', '小鹿', '小鲸鱼'];
       const rivalName = rivalNames[((st.stageNum || 1) - 1) % rivalNames.length];
-      const isEndedSolo = es.phase === 'ended';
-      const p1Active = !isEndedSolo && es.turn === 1;
-      const p2Active = !isEndedSolo && es.turn === 2;
+      const isEndedSolo = displayEnded;
+      const p1Active = !isEndedSolo && displayTurn === 1;
+      const p2Active = !isEndedSolo && displayTurn === 2;
       const breath = 0.5 + 0.5 * Math.sin(now * 0.005);
       const lblFont = wxFont.font(12, 400);
       const numFont = wxFont.font(16, 700);
@@ -4308,8 +5113,8 @@ function createWeChatApp(options = {}) {
     }
 
     // Stage 2: Turn edge breathing glow (restrained peripheral indicator)
-    if (es.phase !== 'ended' && !isCouple) {
-      const activeColObj = getSeatColorForCurrentMode(es.turn || 1);
+    if (!displayEnded && !isCouple) {
+      const activeColObj = getSeatColorForCurrentMode(displayTurn || 1);
       const eBreath = 0.5 + 0.5 * Math.sin(now * 0.0042);
       const edgeA = (isVersus ? 0.14 : 0.07) + eBreath * (isVersus ? 0.09 : 0.05);
       const edgeW = isVersus ? 14 : 10;
@@ -4329,8 +5134,8 @@ function createWeChatApp(options = {}) {
 
     // Stage 2: Top dual-color tug-of-war score bar beneath HUD strip
     if (!isCouple && st.mode !== 'tutorial') {
-      const s1 = Math.max(0, Number((es.scores && es.scores[1]) || 0));
-      const s2 = Math.max(0, Number((es.scores && es.scores[2]) || 0));
+      const s1 = Math.max(0, Number((visMetrics.scores && visMetrics.scores[1]) || 0));
+      const s2 = Math.max(0, Number((visMetrics.scores && visMetrics.scores[2]) || 0));
       const barW = Math.min(260, viewW - 56);
       const barH = 4;
       const barX = Math.round((viewW - barW) / 2);
@@ -4458,19 +5263,24 @@ function createWeChatApp(options = {}) {
       ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill();
     }
 
+    const activeHumanSeatNow = getActiveHumanSeat(es);
     const washImg = assets.get('watercolorWash');
     for (const t of es.triangles || []) {
       const A = es.stars[t.a], B = es.stars[t.b], C = es.stars[t.c];
       if (!A || !B || !C) continue;
       const anim = st.triAnim[`${t.a}-${t.b}-${t.c}`] || { owner: t.owner, createdAt: 0 };
+      if (anim.createdAt > now) continue;
       const seed = (t.a + 1) * 19 + (t.b + 1) * 37 + (t.c + 1) * 53;
-      const tCol = getSeatColorForCurrentMode(t.owner || 1);
-      if (anim.flippedAt && now - anim.flippedAt < 500) {
+      const awaitingFlip = Boolean(anim.flippedAt && now < anim.flippedAt && anim.prevOwner);
+      const tCol = getSeatColorForCurrentMode((awaitingFlip ? anim.prevOwner : t.owner) || 1);
+      if (awaitingFlip) {
+        Renderer.drawWatercolorTriangle(ctx, A, B, C, tCol.rgb, 1, isNight, seed, washImg);
+      } else if (anim.flippedAt && now - anim.flippedAt < 500) {
         const dt = Math.max(0, now - anim.flippedAt);
         const flipP = dt < 200 ? 0.4 : Math.max(0.12, Math.min(1, (dt - 200) / 300));
         Renderer.drawWatercolorTriangle(ctx, A, B, C, tCol.rgb, flipP, isNight, seed, washImg);
       } else {
-        const p = anim.createdAt === 0 ? 1 : Math.max(0.12, Math.min(1, (now - anim.createdAt) / 300));
+        const p = anim.createdAt === 0 ? 1 : Math.max(0.12, Math.min(1, (now - anim.createdAt) / 340));
         Renderer.drawWatercolorTriangle(ctx, A, B, C, tCol.rgb, p, isNight, seed, washImg);
       }
       if (t.points === 2 && !isCouple) {
@@ -4482,6 +5292,7 @@ function createWeChatApp(options = {}) {
     if (Array.isArray(st.resonanceHalos) && st.resonanceHalos.length > 0) {
       st.resonanceHalos = st.resonanceHalos.filter((h) => now - h.born < (h.life || 1200));
       for (const h of st.resonanceHalos) {
+        if (now < h.born) continue;
         const p = Math.min(1, (now - h.born) / (h.life || 1200));
         const rad = 14 + p * 54;
         const alpha = (1 - p) * 0.55;
@@ -4500,8 +5311,11 @@ function createWeChatApp(options = {}) {
       const A = es.stars[e.a], B = es.stars[e.b];
       if (!A || !B) continue;
       const col = getSeatColorForCurrentMode(e.owner || 1).rgb;
-      const born = st.edgeBorn[`${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`] || 0;
-      const p = born === 0 ? 1 : Math.min(1, (now - born) / 180);
+      const key = `${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`;
+      const born = st.edgeBorn[key] || 0;
+      if (born > now) continue;
+      const dur = (st.edgeDur && st.edgeDur[key]) || (!isCouple && (e.owner || 1) !== activeHumanSeatNow ? AI_EDGE_DRAW_MS : PLAYER_EDGE_DRAW_MS);
+      const p = born === 0 ? 1 : Math.max(0, Math.min(1, (now - born) / dur));
       Renderer.drawPencilLine(ctx, A, B, `rgba(${col}, ${isVersus ? 0.86 : 0.74})`, p, (e.a + 1) * 31 + (e.b + 1) * 17, isVersus ? 2.0 : 1.7);
     }
 
@@ -4509,6 +5323,7 @@ function createWeChatApp(options = {}) {
     if (Array.isArray(st.shockwaves) && st.shockwaves.length > 0) {
       st.shockwaves = st.shockwaves.filter((sw) => now - sw.born < sw.dur);
       for (const sw of st.shockwaves) {
+        if (now < sw.born) continue;
         const p = Math.min(1, (now - sw.born) / sw.dur);
         const ease = 1 - Math.pow(1 - p, 2.5);
         const rad = 10 + ease * sw.maxR;
@@ -4547,6 +5362,7 @@ function createWeChatApp(options = {}) {
     if (Array.isArray(st.ripples) && st.ripples.length > 0) {
       st.ripples = st.ripples.filter((rp) => now - rp.born < 620);
       for (const rp of st.ripples) {
+        if (now < rp.born) continue;
         const p = Math.min(1, (now - rp.born) / 620);
         const rad = 10 + p * 38;
         ctx.save();
@@ -4560,6 +5376,7 @@ function createWeChatApp(options = {}) {
     if (Array.isArray(st.sparkles) && st.sparkles.length > 0) {
       st.sparkles = st.sparkles.filter((sp) => now - sp.born < (sp.life || 580));
       for (const sp of st.sparkles) {
+        if (now < sp.born) continue;
         const dt = (now - sp.born) / 1000;
         const p = Math.min(1, (now - sp.born) / (sp.life || 580));
         const sx = sp.x + sp.vx * dt;
@@ -4572,7 +5389,7 @@ function createWeChatApp(options = {}) {
     }
 
     const activeSeat = getActiveHumanSeat(es);
-    const humanCanAct = es.turn === activeSeat && es.phase === 'draw';
+    const humanCanAct = !displayEnded && displayTurn === activeSeat && es.phase === 'draw' && !isBoardInputLocked(now);
     const activeRgb = getSeatColorForCurrentMode(activeSeat).rgb;
     let validTargets = null;
     if (humanCanAct && st.selectedStar !== null && es.stars[st.selectedStar]) {
@@ -4654,9 +5471,14 @@ function createWeChatApp(options = {}) {
     const starCountNow = (es.stars || []).length;
     const starScale = starCountNow >= 17 ? 0.76 : (starCountNow >= 13 ? 0.82 : 0.86);
     const connectedSet = new Set();
-    for (const e of es.edges || []) { connectedSet.add(e.a); connectedSet.add(e.b); }
+    for (const e of es.edges || []) {
+      const ek = `${Math.min(e.a, e.b)}-${Math.max(e.a, e.b)}`;
+      if ((st.edgeBorn[ek] || 0) > now) continue;
+      connectedSet.add(e.a);
+      connectedSet.add(e.b);
+    }
     let isolatedAlpha = 1;
-    const isEndFading = Boolean(es.phase === 'ended' && st.endPauseAt > 0);
+    const isEndFading = Boolean(displayEnded && st.endPauseAt > 0 && now >= st.endPauseAt);
     if (isEndFading) {
       const fadeDur = st.endPauseMs || (isCouple ? 600 : 450);
       isolatedAlpha = 1 - 0.88 * Math.max(0, Math.min(1, (now - st.endPauseAt) / fadeDur));
@@ -4727,7 +5549,9 @@ function createWeChatApp(options = {}) {
     // Stage 2: Online-versus 0.6s finale slow-mo focus ring
     if (st.finaleFocus) {
       const fDt = now - st.finaleFocus.born;
-      if (fDt >= 0 && fDt < st.finaleFocus.dur) {
+      if (fDt < 0) {
+        // Scheduled after active AI/opponent replay completes
+      } else if (fDt < st.finaleFocus.dur) {
         const fp = fDt / st.finaleFocus.dur;
         const ease = 1 - Math.pow(1 - fp, 3);
         const fRad = 22 + ease * 84;
@@ -4746,6 +5570,7 @@ function createWeChatApp(options = {}) {
 
     st.popups = st.popups.filter((p) => now - p.born < (p.life || 900));
     for (const p of st.popups) {
+      if (now < p.born) continue;
       const t = (now - p.born) / (p.life || 900);
       ctx.save();
       ctx.globalAlpha = Math.max(0, 1 - Math.pow(t, 1.5));
@@ -4758,8 +5583,8 @@ function createWeChatApp(options = {}) {
     ctx.restore();
 
     // Stage 2: Opponent thinking roving orb
-    if (es.phase !== 'ended' && es.turn !== activeSeat && !isCouple && st.mode !== 'tutorial') {
-      const oppCol = getSeatColorForCurrentMode(es.turn || 2).rgb;
+    if (!displayEnded && displayTurn !== activeSeat && !isCouple && st.mode !== 'tutorial') {
+      const oppCol = getSeatColorForCurrentMode(displayTurn || 2).rgb;
       const orbCx = viewW / 2 + Math.cos(now * 0.0038) * 26;
       const orbCy = boardRect.y + 16 + Math.sin(now * 0.0076) * 4;
       ctx.save();
@@ -4848,15 +5673,19 @@ function createWeChatApp(options = {}) {
       }
     }
 
-    // Strict 4-state bottom status & dice button coupling (eliminates stale steps/turn mismatch)
-    const isEnded = es.phase === 'ended';
-    const isMyTurn = !isEnded && es.turn === activeSeat;
-    const isRollPhase = !isEnded && es.phase === 'roll';
-    const isDrawPhase = !isEnded && es.phase === 'draw';
+    // Strict synchronized bottom status & dice button coupling (aligned with die landing & AI replay)
+    const isEnded = displayEnded;
+    const isAiReplaying = aiReplayActive;
+    const isMyTurn = !isEnded && !isAiReplaying && displayTurn === activeSeat;
+    const isRollPhase = !isEnded && !isAiReplaying && es.phase === 'roll';
+    const isDrawPhase = !isEnded && !isAiReplaying && es.phase === 'draw';
     const safeSteps = isDrawPhase ? Math.max(0, Number(es.stepsLeft) || 0) : 0;
     const safeRolled = isDrawPhase ? Math.max(1, Number(es.rolledValue) || safeSteps || 1) : 0;
+    const oppSeatNum = isAiReplaying && st.aiReplay && st.aiReplay.seat
+      ? st.aiReplay.seat
+      : (displayTurn !== activeSeat ? displayTurn : (activeSeat === 1 ? 2 : 1));
     const oppName = cleanDisplayNickname(
-      getSeatLabel(es.turn, st.mode === 'room' ? (isCouple ? 'TA' : '对手') : '对手'),
+      getSeatLabel(oppSeatNum, st.mode === 'room' ? (isCouple ? 'TA' : '对手') : '对手'),
       isCouple ? 'TA' : '对手'
     );
 
@@ -4865,16 +5694,50 @@ function createWeChatApp(options = {}) {
     const displayOppName = (!isVersus && !isCouple && st.mode !== 'room')
       ? soloRivalNames[((st.stageNum || 1) - 1) % soloRivalNames.length]
       : oppName;
+    const isDieTumbling = isDieTumblingAt(now, st.dieAnim);
+    const hasQueuedDie = Boolean(st.queuedDieAnim && now < st.queuedDieAnim.startedAt);
+    const hideStepsWhileRolling = Boolean(isDieTumbling && isMyTurn && isDrawPhase);
+
+    // Derive exact step countdown during staggered opponent/AI replay
+    let replayRolling = false;
+    let replaySkipped = false;
+    let replayRolledVal = 0;
+    let replayStepsLeft = 0;
+    if (isAiReplaying && st.aiReplay) {
+      replayRolling = Boolean(
+        (st.aiReplay.rollDoneAt > 0 && now < st.aiReplay.rollDoneAt) ||
+        (st.queuedDieAnim && now < st.queuedDieAnim.startedAt) ||
+        (st.dieAnim && st.dieAnim.seat === st.aiReplay.seat && isDieTumbling)
+      );
+      replaySkipped = Boolean(st.aiReplay.skipped);
+      replayRolledVal = Math.max(1, Number(st.aiReplay.rolledValue) || (st.aiReplay.edgeStarts || []).length || 1);
+      const starts = Array.isArray(st.aiReplay.edgeStarts) ? st.aiReplay.edgeStarts : [];
+      const doneEdges = starts.filter((t) => now >= t + AI_EDGE_DRAW_MS).length;
+      replayStepsLeft = Math.max(1, starts.length - doneEdges);
+    }
+
     let coachMsg = '';
     if (isEnded) {
       coachMsg = isCouple ? '星图已温柔绘成' : '本局星图已绘成，正在结算…';
+    } else if (isAiReplaying) {
+      if (replayRolling) {
+        coachMsg = `${displayOppName}回合 · 正在摇步数…`;
+      } else if (replaySkipped) {
+        coachMsg = `${displayOppName}步数超出可连线 · 跳过回合`;
+      } else {
+        coachMsg = `${displayOppName}连线中 · 剩 ${replayStepsLeft} 步`;
+      }
+    } else if (hideStepsWhileRolling) {
+      coachMsg = st.dieAnim && st.dieAnim.viaShake ? '摇一摇掷骰中…' : '正在摇步数…';
     } else if (isMyTurn && isRollPhase) {
-      coachMsg = st.rollingInFlight ? '正在摇步数…' : '轻触星环摇步数，或直接点星开连';
+      coachMsg = (st.rollingInFlight || isDieTumbling || hasQueuedDie)
+        ? '正在摇步数…'
+        : '轻触星环或翻腕摇一摇';
     } else if (isMyTurn && isDrawPhase) {
       coachMsg = st.selectedStar !== null
         ? `再点一颗亮环星星完成连线 · 剩 ${safeSteps} 步`
         : `轮到你 · 连结两颗星（剩 ${safeSteps} 步）`;
-    } else if (!isMyTurn && isRollPhase) {
+    } else if (!isMyTurn && (isRollPhase || isDieTumbling || hasQueuedDie)) {
       coachMsg = `${displayOppName}回合 · 正在摇步数…`;
     } else {
       coachMsg = `${displayOppName}连线中 · 剩 ${safeSteps} 步`;
@@ -4887,7 +5750,7 @@ function createWeChatApp(options = {}) {
     ctx.font = coachFont;
     ctx.fillStyle = isMyTurn ? inkMain : inkMuted;
     if (!isEnded) {
-      const turnColHex = getSeatColorForCurrentMode(es.turn || 1).hex;
+      const turnColHex = getSeatColorForCurrentMode(displayTurn || 1).hex;
       const tw = typeof ctx.measureText === 'function' ? ctx.measureText(coachMsg).width : coachMsg.length * 14;
       const dotX = viewW / 2 - tw / 2 - 10;
       ctx.fillStyle = turnColHex;
@@ -4901,7 +5764,7 @@ function createWeChatApp(options = {}) {
     }
     ctx.restore();
 
-    const orbCanTap = isMyTurn && isRollPhase && !st.rollingInFlight;
+    const orbCanTap = isMyTurn && isRollPhase && !isBoardInputLocked(now);
     const orbR = layout.orbR || 32;
     const orbCy = layout.orbCy;
     const orbLabelY = layout.orbLabelY;
@@ -4941,8 +5804,8 @@ function createWeChatApp(options = {}) {
       ctx.strokeStyle = orbCanTap ? `rgba(${mySeatCol.rgb}, 0.36)` : 'rgba(218, 226, 238, 0.16)';
       ctx.lineWidth = 0.8;
       ctx.stroke();
-      // Glowing miniature star-pips along the top arc when drawing steps
-      if (isDrawPhase && safeSteps > 0 && !isEnded) {
+      // Glowing miniature star-pips along the top arc when drawing steps (only after die lands!)
+      if (isDrawPhase && safeSteps > 0 && !isEnded && !hideStepsWhileRolling && !isDieTumbling) {
         const totalPips = Math.max(safeSteps, safeRolled || safeSteps);
         for (let pi = 0; pi < totalPips; pi++) {
           const ang = -Math.PI * 0.78 + (totalPips === 1 ? 0.28 * Math.PI : (pi / (totalPips - 1)) * Math.PI * 0.56);
@@ -4971,11 +5834,28 @@ function createWeChatApp(options = {}) {
 
     if (isEnded) {
       wxUi.drawDiePips(ctx, 0, -8, 19, 'done', innerInk);
-    } else if (isMyTurn && isRollPhase) {
+    } else if (isAiReplaying) {
+      if (replayRolling) {
+        drawAssetIcon('iconDice', 0, -8, 20, { isNight, color: innerInk });
+      } else {
+        wxUi.drawDiePips(ctx, 0, -8, 19, replayRolledVal, innerInk);
+      }
+    } else if (hideStepsWhileRolling) {
       drawAssetIcon('iconDice', 0, -8, 22, { isNight, color: innerInk });
+    } else if (isMyTurn && isRollPhase) {
+      // Subtle periodic wrist-shake wobble cue on the die icon when ready to roll
+      const wobblePhase = (now % 3000) / 360;
+      const wobbleAng = (orbCanTap && wobblePhase < 1)
+        ? Math.sin(wobblePhase * Math.PI * 4) * 0.17 * (1 - wobblePhase)
+        : 0;
+      ctx.save();
+      ctx.translate(0, -8);
+      if (wobbleAng) ctx.rotate(wobbleAng);
+      drawAssetIcon('iconDice', 0, 0, 22, { isNight, color: innerInk });
+      ctx.restore();
     } else if (isMyTurn && isDrawPhase) {
       wxUi.drawDiePips(ctx, 0, -8, 19, safeRolled, innerInk);
-    } else if (!isMyTurn && isRollPhase) {
+    } else if (!isMyTurn && (isRollPhase || isDieTumbling || hasQueuedDie)) {
       drawAssetIcon('iconDice', 0, -8, 20, { isNight, color: innerInk });
     } else {
       wxUi.drawDiePips(ctx, 0, -8, 19, safeRolled, innerInk);
@@ -4988,11 +5868,15 @@ function createWeChatApp(options = {}) {
     let orbLabel = '摇步数';
     if (isEnded) {
       orbLabel = '本局完成';
+    } else if (isAiReplaying) {
+      orbLabel = replayRolling ? '对手回合' : (replaySkipped ? '跳过回合' : `剩 ${replayStepsLeft} 步`);
+    } else if (hideStepsWhileRolling) {
+      orbLabel = '摇步中…';
     } else if (isMyTurn && isRollPhase) {
-      orbLabel = st.rollingInFlight ? '摇步中…' : '摇步数';
+      orbLabel = (st.rollingInFlight || isDieTumbling || hasQueuedDie) ? '摇步中…' : '摇步数';
     } else if (isMyTurn && isDrawPhase) {
       orbLabel = `剩 ${safeSteps} 步`;
-    } else if (!isMyTurn && isRollPhase) {
+    } else if (!isMyTurn && (isRollPhase || isDieTumbling || hasQueuedDie)) {
       orbLabel = '对手回合';
     } else {
       orbLabel = `剩 ${safeSteps} 步`;
@@ -5000,14 +5884,17 @@ function createWeChatApp(options = {}) {
     ctx.fillText(orbLabel, 0, orbLabelY - orbCy);
     ctx.restore();
 
-    const onOrbTap = () => { if (orbCanTap) applyPlayerAction({ type: 'roll', seat: activeSeat }); };
+    const onOrbTap = () => {
+      if (!orbCanTap || isBoardInputLocked(Date.now())) return;
+      applyPlayerAction({ type: 'roll', seat: activeSeat });
+    };
     hits.addCircle('game_orb', viewW / 2, orbCy, orbR + 4, onOrbTap);
 
     if (st.dieAnim) {
       wxUi.drawRollingDieOverlay(ctx, boardRect.x + boardRect.w / 2, boardRect.y + boardRect.h * 0.48, st.dieAnim, now, isNight);
-      const rollMs = Number(st.dieAnim.rollMs) || 360;
-      const settleMs = Number(st.dieAnim.settleMs) || 240;
-      const holdMs = Number(st.dieAnim.holdMs) || 340;
+      const rollMs = Number(st.dieAnim.rollMs) || DICE_TIMING.rollMs;
+      const settleMs = Number(st.dieAnim.settleMs) || DICE_TIMING.settleMs;
+      const holdMs = Number(st.dieAnim.holdMs) || DICE_TIMING.holdMs;
       const settleStart = st.dieAnim.settledAt != null
         ? Math.max(st.dieAnim.startedAt + rollMs, st.dieAnim.settledAt)
         : (st.dieAnim.startedAt + rollMs);
@@ -5434,7 +6321,8 @@ function createWeChatApp(options = {}) {
         ctx.textBaseline = 'middle';
         ctx.fillStyle = '#FAF0D7';
         ctx.font = wxFont.font(16, 500);
-        ctx.fillText('下一盘新星图', btnX + btnW / 2, btnY + btnH / 2 + 0.5);
+        const nextCtaLabel = (st.mode === 'room' && info && info.isRandomMatch) ? '继续匹配' : '下一盘新星图';
+        ctx.fillText(nextCtaLabel, btnX + btnW / 2, btnY + btnH / 2 + 0.5);
         ctx.restore();
       } else {
         wxUi.drawWatercolorBrushPill(ctx, btnX, btnY, btnW, btnH, '下一盘新星图', {
@@ -5448,7 +6336,16 @@ function createWeChatApp(options = {}) {
         audio.select();
         st.modal = null;
         if (st.mode === 'room') {
-          roomSocket.rematch(st.roomPresetKey, st.roomKind);
+          if (info && info.isRandomMatch) {
+            roomSocket.leaveRoom();
+            st.screen = 'home';
+            st.modal = 'room';
+            st.roomKind = 'versus';
+            st.roomPresetKey = 'classic';
+            startRandomMatchmaking();
+          } else {
+            roomSocket.rematch(st.roomPresetKey, st.roomKind);
+          }
         } else if (st.mode === 'streak' && st.pendingNextStage) {
           st.stageNum = st.pendingNextStage.stageNum;
           st.pendingNextStage = null;
@@ -5502,6 +6399,26 @@ function createWeChatApp(options = {}) {
           });
         }
       }, 11);
+
+      if (!isCoupleRes && !isValidWeChatNickname(st.nickname) && !st.wxAuthDeclined) {
+        const wxPillW = 196;
+        const wxPillH = 34;
+        const wxPillX = Math.round((viewW - wxPillW) / 2);
+        const wxPillY = Math.min(viewH - Math.max(safeBottom, 14) - wxPillH - 6, linkY + 26);
+        drawStarryActionPill(ctx, wxPillX, wxPillY, wxPillW, wxPillH, '关联微信昵称 · 同步上榜', {
+          variant: 'gold',
+          font: wxFont.font(12.5, 400)
+        });
+        hits.addRect('res_wx_nick', wxPillX, wxPillY, wxPillW, wxPillH, handleNicknameEditTap, 11);
+        desiredWxAuthRect = {
+          tag: 'res_wx_nick',
+          left: wxPillX,
+          top: wxPillY,
+          width: wxPillW,
+          height: wxPillH,
+          fallbackToEdit: true
+        };
+      }
 
       ctx.restore();
       return;
@@ -5667,7 +6584,7 @@ function createWeChatApp(options = {}) {
       } else {
         const useWxNick = !isValidWeChatNickname(st.nickname) && !st.wxAuthDeclined;
         hits.addRect('lb_nick', footX, footY, footW, footH, handleNicknameEditTap, 11);
-        if (useWxNick) desiredWxAuthRect = { left: footX, top: footY, width: footW, height: footH };
+        if (useWxNick) desiredWxAuthRect = { tag: 'lb_nick', left: footX, top: footY, width: footW, height: footH, fallbackToEdit: true };
       }
       return;
     }
@@ -6459,10 +7376,11 @@ function createWeChatApp(options = {}) {
       ctx.fillStyle = inkMain;
       ctx.font = wxFont.font(22, 400, 'serif');
       ctx.fillText('双人星局', viewW / 2, topPad + 16);
+      const isMatchingNow = Boolean(!isCoupleRoom && st.matchmaking && st.matchmaking.active);
       ctx.textAlign = 'right';
       ctx.fillStyle = roomNight ? '#D4C8AE' : '#8D727B';
       ctx.font = wxFont.font(13.5, 400);
-      ctx.fillText(`局号 ${st.roomCode || '----'}`, viewW - 22, topPad + 16);
+      ctx.fillText(isMatchingNow ? `星阶 Lv.${st.myLevel}` : `局号 ${st.roomCode || '----'}`, viewW - 22, topPad + 16);
       ctx.restore();
 
       if (st.roomExpired) {
@@ -6540,22 +7458,42 @@ function createWeChatApp(options = {}) {
       ctx.fillStyle = activeUnderline;
       ctx.fill();
 
-      // Quiet poetic hint explaining automatic starfield curation
-      ctx.fillStyle = isCoupleRoom ? 'rgba(138, 98, 108, 0.78)' : 'rgba(218, 226, 238, 0.52)';
-      ctx.font = wxFont.font(12, 300);
+      // Quiet poetic hint explaining star-level matchmaking or couple starfield
+      const matchElapsedSec = isMatchingNow
+        ? Math.max(st.matchmaking.waitSec || 0, Math.floor((now - (st.matchmaking.startedAt || now)) / 1000))
+        : 0;
+      const matchDiff = isMatchingNow ? (st.matchmaking.maxLevelDiff != null ? st.matchmaking.maxLevelDiff : 1) : 1;
+      const matchMinLv = Math.max(1, (st.myLevel || 1) - (matchDiff > 0 ? matchDiff : 0));
+      const matchMaxLv = Math.min(10, (st.myLevel || 1) + (matchDiff > 0 ? matchDiff : 0));
+      const versusSubtitle = isMatchingNow
+        ? (matchDiff < 0
+          ? `全星域扩圈寻星中 · 已等待 ${matchElapsedSec}s`
+          : `优先匹配 Lv.${matchMinLv}~Lv.${matchMaxLv} 相近星阶玩家 · ${matchElapsedSec}s`)
+        : `我的星阶 Lv.${st.myLevel} ${st.myTierName} · 优先匹配相近等级`;
+      ctx.fillStyle = isCoupleRoom ? 'rgba(138, 98, 108, 0.78)' : (isMatchingNow ? 'rgba(244, 224, 168, 0.86)' : 'rgba(218, 226, 238, 0.62)');
+      ctx.font = wxFont.font(12, isMatchingNow ? 400 : 300);
       ctx.fillText(
-        isCoupleRoom ? '专属心动 · 弯月恋人星图，每局智能浮现' : '每局随机生成静谧星图',
+        isCoupleRoom ? '专属心动 · 弯月恋人星图，每局智能浮现' : versusSubtitle,
         viewW / 2,
         modeTabY + 38
       );
       ctx.restore();
 
       hits.addRect('room_mode_versus', m1Cx - 50, modeTabY - 20, 100, 40, () => {
+        if (isMatchingNow) return;
         applyRoomSwitch({ roomMode: 'versus', presetKey: 'classic' });
       }, 11);
       hits.addRect('room_mode_couple', m2Cx - 50, modeTabY - 20, 100, 40, () => {
         const romanticPresets = ['couple_heart', 'couple_moon'];
         const nextRomantic = romanticPresets[Math.random() < 0.5 ? 0 : 1];
+        if (isMatchingNow) {
+          audio.select();
+          st.roomKind = 'couple';
+          st.roomPresetKey = nextRomantic;
+          st.couplePresetKey = nextRomantic;
+          cancelRandomMatchmaking({ recreatePrivateRoom: true });
+          return;
+        }
         applyRoomSwitch({ roomMode: 'couple', presetKey: nextRomantic });
       }, 11);
 
@@ -6568,9 +7506,27 @@ function createWeChatApp(options = {}) {
           const s = roomSeats[idx];
           if (s.type !== 'human' && s.type !== 'ai') return { occupied: false, seat: idx + 1 };
           const isSlotHost = st.roomData.hostSeat === s.seat;
-          return { occupied: true, host: isSlotHost, name: String(s.name || (s.type === 'ai' ? 'AI' : `星旅人${s.seat}`)).slice(0, 8), tag: isSlotHost ? '发起人' : '', color: seatColors[idx] };
+          return {
+            occupied: true,
+            host: isSlotHost,
+            name: String(s.name || (s.type === 'ai' ? 'AI' : `星旅人${s.seat}`)).slice(0, 8),
+            level: Number(s.level) || (s.isMe ? st.myLevel : 1),
+            tierName: s.tierName || (s.isMe ? st.myTierName : '微光初见'),
+            tag: isSlotHost ? '发起人' : '',
+            color: seatColors[idx]
+          };
         }
-        if (idx === 0) return { occupied: true, host: true, name: (st.nickname || '星旅人').slice(0, 8), tag: '发起人', color: seatColors[0] };
+        if (idx === 0) {
+          return {
+            occupied: true,
+            host: true,
+            name: (st.nickname || '星旅人').slice(0, 8),
+            level: st.myLevel || 1,
+            tierName: st.myTierName || '微光初见',
+            tag: '发起人',
+            color: seatColors[0]
+          };
+        }
         return { occupied: false, seat: 2 };
       });
 
@@ -6740,12 +7696,45 @@ function createWeChatApp(options = {}) {
           if (needWxNick) {
             ctx.fillStyle = roomNight ? '#E8D5A8' : '#C96E7E';
             ctx.font = wxFont.font(10.5, 400);
-            ctx.fillText('轻触设置昵称', starCx, starCy + 78);
+            ctx.fillText('轻触关联微信名', starCx, starCy + 78);
+          } else if (!isCoupleRoom && slot.level) {
+            ctx.fillStyle = 'rgba(232, 213, 168, 0.78)';
+            ctx.font = wxFont.font(11, 400);
+            ctx.fillText(`Lv.${slot.level} · ${slot.tierName || '微光初见'}`, starCx, starCy + 78);
           }
           if (isMySlot) {
             hits.addRect(`room_my_nick_${idx}`, starCx - 58, starCy - 46, 116, 134, handleNicknameEditTap, 11);
-            if (needWxNick) desiredWxAuthRect = { left: starCx - 58, top: starCy - 46, width: 116, height: 134 };
+            if (needWxNick) desiredWxAuthRect = { tag: 'room_my_nick', left: starCx - 58, top: starCy - 46, width: 116, height: 134, fallbackToEdit: true };
           }
+        } else if (isMatchingNow) {
+          const pulse = 0.5 + 0.5 * Math.sin(now * 0.005);
+          const dots = ['.', '..', '…'][Math.floor(now / 450) % 3];
+          // Animated celestial radar rings scanning for a nearby-level opponent
+          const ringR = 36 + pulse * 8;
+          ctx.save();
+          ctx.strokeStyle = `rgba(232, 198, 128, ${(0.24 + pulse * 0.30).toFixed(3)})`;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(starCx, starCy, ringR, 0, Math.PI * 2);
+          ctx.stroke();
+          const orbitAng = (now * 0.0024) % (Math.PI * 2);
+          ctx.fillStyle = '#F6DFAA';
+          ctx.beginPath();
+          ctx.arc(starCx + Math.cos(orbitAng) * 32, starCy + Math.sin(orbitAng) * 32, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          wxUi.drawDashedStar(ctx, starCx, starCy, 34 + pulse * 2.5, roomNight, '');
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#F4E4BC';
+          ctx.font = wxFont.font(15, 400);
+          ctx.fillText(`寻星匹配中${dots}`, starCx, starCy + 58);
+          ctx.fillStyle = 'rgba(232, 213, 168, 0.72)';
+          ctx.font = wxFont.font(11, 400);
+          ctx.fillText(
+            matchDiff < 0 ? '全星域匹配' : `同阶 Lv.${matchMinLv}~Lv.${matchMaxLv}`,
+            starCx,
+            starCy + 78
+          );
         } else {
           const isInvited = Boolean(st.invitedSeats && st.invitedSeats[idx]);
           const pulse = 0.5 + 0.5 * Math.sin(now * 0.0042);
@@ -6777,12 +7766,53 @@ function createWeChatApp(options = {}) {
 
       const playerCount = slots.filter((s) => s.occupied).length;
       const canHostStart = isHost && playerCount >= 2;
-      if (canHostStart) {
+      if (isMatchingNow) {
+        ctx.save();
+        wxUi.roundRectPath(ctx, btnX, startY, btnW, startH, startH / 2);
+        ctx.fillStyle = 'rgba(232, 184, 109, 0.14)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(236, 212, 158, 0.62)';
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#F5EAD4';
+        ctx.font = wxFont.font(15.5, 400);
+        ctx.fillText(`取消匹配（${matchElapsedSec}s）`, btnX + btnW / 2, startY + startH / 2 + 0.5);
+        ctx.restore();
+        hits.addRect('room_cancel_match', btnX, startY, btnW, startH, () => {
+          audio.select();
+          cancelRandomMatchmaking({ recreatePrivateRoom: true });
+        }, 11);
+      } else if (canHostStart) {
         drawStarryActionPill(ctx, btnX, startY, btnW, startH, '开始对战', {
           variant: isCoupleRoom ? 'rose' : 'gold',
           starNodes: true,
           font: wxFont.font(16.5, 400)
         });
+        hits.addRect('room_start', btnX, startY, btnW, startH, () => {
+          audio.select();
+          if (st.roomData && roomSocket.isConnected()) {
+            const launchPreset = activeMode === 'couple'
+              ? (activePreset === 'couple_heart' || activePreset === 'couple_moon'
+                ? activePreset
+                : (Math.random() < 0.5 ? 'couple_heart' : 'couple_moon'))
+              : 'classic';
+            roomSocket.startMatch(null, launchPreset, activeMode);
+          } else {
+            showToast('联机通道连接中，请稍候重试');
+          }
+        }, 11);
+      } else if (!isCoupleRoom && playerCount < 2) {
+        drawStarryActionPill(ctx, btnX, startY, btnW, startH, '随机匹配对战', {
+          variant: 'gold',
+          starNodes: true,
+          font: wxFont.font(16.5, 400)
+        });
+        hits.addRect('room_random_match', btnX, startY, btnW, startH, () => {
+          audio.select();
+          startRandomMatchmaking();
+        }, 11);
       } else {
         // Soft translucent outlined waiting capsule (no muddy brown disabled block!)
         const waitLabel = playerCount < 2 ? '等待好友入座…' : '等待发起人开始…';
@@ -6799,22 +7829,12 @@ function createWeChatApp(options = {}) {
         ctx.font = wxFont.font(15.5, 400);
         ctx.fillText(waitLabel, btnX + btnW / 2, startY + startH / 2 + 0.5);
         ctx.restore();
+        hits.addRect('room_start', btnX, startY, btnW, startH, () => {
+          audio.select();
+          if (playerCount < 2) { showToast('等待好友加入星局后再开始'); return; }
+          if (!isHost) { showToast('等待发起人点击开始对战'); return; }
+        }, 11);
       }
-      hits.addRect('room_start', btnX, startY, btnW, startH, () => {
-        audio.select();
-        if (playerCount < 2) { showToast('等待好友加入星局后再开始'); return; }
-        if (!isHost) { showToast('等待发起人点击开始对战'); return; }
-        if (st.roomData && roomSocket.isConnected()) {
-          const launchPreset = activeMode === 'couple'
-            ? (activePreset === 'couple_heart' || activePreset === 'couple_moon'
-              ? activePreset
-              : (Math.random() < 0.5 ? 'couple_heart' : 'couple_moon'))
-            : 'classic';
-          roomSocket.startMatch(null, launchPreset, activeMode);
-        } else {
-          showToast('联机通道连接中，请稍候重试');
-        }
-      }, 11);
 
       const halfGap = 14;
       const halfW = (btnW - halfGap) / 2;
@@ -6823,7 +7843,11 @@ function createWeChatApp(options = {}) {
         textColor: roomNight ? '#DCE6F2' : '#4A363D',
         font: wxFont.font(14, 400)
       });
-      hits.addRect('room_join_code', btnX, subY, halfW, subH, () => { audio.select(); handleJoinRoomByCodeTap(); }, 11);
+      hits.addRect('room_join_code', btnX, subY, halfW, subH, () => {
+        audio.select();
+        if (isMatchingNow) cancelRandomMatchmaking({ recreatePrivateRoom: false });
+        handleJoinRoomByCodeTap();
+      }, 11);
 
       const shareX = btnX + halfW + halfGap;
       drawStarryActionPill(ctx, shareX, subY, halfW, subH, '微信邀请', {
@@ -6833,6 +7857,12 @@ function createWeChatApp(options = {}) {
       });
       hits.addRect('room_share', shareX, subY, halfW, subH, () => {
         audio.select();
+        if (isMatchingNow) {
+          cancelRandomMatchmaking({ recreatePrivateRoom: true }).then(() => {
+            showToast('已切回私密星局，请再次点击微信邀请');
+          });
+          return;
+        }
         if (!st.invitedSeats) st.invitedSeats = {};
         if (!slots[1].occupied) st.invitedSeats[1] = true;
         const code = String(st.roomCode || '6600');
@@ -6862,6 +7892,7 @@ function createWeChatApp(options = {}) {
     }
 
     renderModal(now);
+    syncShakeListener();
 
     // 200ms storybook fade transition on screen/modal change (skip pause)
     const curViewKey = `${st.screen}|${st.modal || 'none'}`;
@@ -7043,6 +8074,8 @@ function createWeChatApp(options = {}) {
     }
 
     if (st.modal || st.screen !== 'game' || !st.engineState) return;
+    const nowTouch = Date.now();
+    if (isBoardInputLocked(nowTouch)) return;
     const es = st.engineState;
     const mySeat = getActiveHumanSeat(es);
     if (es.turn !== mySeat) return;
@@ -7050,12 +8083,19 @@ function createWeChatApp(options = {}) {
     if (x < boardRect.x || x > boardRect.x + boardRect.w || y < boardRect.y || y > boardRect.y + boardRect.h) {
       return;
     }
-    // Auto-roll when player taps directly on a star during 'roll' phase so connecting never feels blocked!
+    // Tap board during roll phase triggers dice roll first; star selection unlocks once the die lands!
     if (es.phase === 'roll') {
       applyPlayerAction({ type: 'roll', seat: mySeat });
-      if (!st.engineState || st.engineState.phase !== 'draw') return;
+      return;
     }
     if (st.engineState.phase !== 'draw') return;
+    // Gently fade out an already-settled die overlay once player starts selecting stars
+    if (st.dieAnim && !st.dieAnim.pending && nowTouch >= getDieSettleStart(st.dieAnim)) {
+      const settleStart = getDieSettleStart(st.dieAnim);
+      const settleMs = Number(st.dieAnim.settleMs) || DICE_TIMING.settleMs;
+      const elapsedAfterSettle = Math.max(0, nowTouch - settleStart - settleMs);
+      st.dieAnim.holdMs = Math.min(Number(st.dieAnim.holdMs) || DICE_TIMING.holdMs, elapsedAfterSettle + 160);
+    }
     const p = toBoardLogical(x, y);
     st.pointer.x = p.x;
     st.pointer.y = p.y;
@@ -7168,6 +8208,7 @@ function createWeChatApp(options = {}) {
     }
     if (!st.pointer.dragging) return;
     st.pointer.dragging = false;
+    if (isBoardInputLocked(Date.now())) return;
     const es = st.engineState;
     const mySeat = getActiveHumanSeat(es);
     if (!es || st.selectedStar === null || es.turn !== mySeat || es.phase !== 'draw') return;
@@ -7251,6 +8292,10 @@ function createWeChatApp(options = {}) {
         destroyWxUserInfoButton();
         cleanupKeyboardListeners();
         stopRoomSyncTimer();
+        stopShakeListener(false);
+        if (st.matchmaking && st.matchmaking.active) {
+          cancelRandomMatchmaking({ recreatePrivateRoom: false });
+        }
         if (typeof audio.onHide === 'function') audio.onHide();
         if (st.screen === 'game' && st.mode === 'streak' && st.runId && st.engineState && st.engineState.phase !== 'ended') {
           transport.saveStreakSnapshot({
@@ -7264,35 +8309,40 @@ function createWeChatApp(options = {}) {
 
       unbindShow = Adapter.onShow((opts) => {
         if (typeof audio.onShow === 'function') audio.onShow();
+        syncShakeListener();
+        if (!isValidWeChatNickname(st.nickname)) trySilentWeChatNickname();
         const chal = parseLaunchQuery(opts);
         if (chal && chal.roomCode) {
           trackEvent('share_enter', { roomCode: chal.roomCode, inviter: chal.fromName });
           openRoomModal(chal.roomCode);
         } else if (chal) {
-          st.challengeInfo = chal;
-          st.selectedStageIdx = chal.stageIdx;
-          trackEvent('share_enter', { seed: chal.seed, inviter: chal.fromName });
-          startStageOrChallenge('challenge', chal.seed);
+          trackEvent('share_enter', { landing: 'home', inviter: chal.fromName });
+          if (st.screen !== 'home' || st.modal) {
+            clearAllTimers();
+            st.screen = 'home';
+            st.modal = null;
+          }
         } else if (st.roomCode && (st.modal === 'room' || (st.screen === 'game' && st.mode === 'room'))) {
           roomSocket.ensureConnected(st.nickname);
           if (st.modal === 'room' && !st.roomExpired) {
             startRoomSyncTimer();
           }
+        } else if (st.modal === 'room' && !st.roomCode && !st.roomExpired && !(st.matchmaking && st.matchmaking.active)) {
+          openRoomModal(null, { roomMode: st.roomKind || 'versus', presetKey: st.roomPresetKey || 'classic', maxPlayers: 2 });
         }
       }, wxEnv);
     }
 
-    // Check cold launch query
+    // Check cold launch query: general share cards always land on Home; only explicit room invites open Duo Room
     if (wxEnv && typeof wxEnv.getLaunchOptionsSync === 'function') {
       const chal = parseLaunchQuery(wxEnv.getLaunchOptionsSync());
       if (chal && chal.roomCode) {
         trackEvent('share_enter', { roomCode: chal.roomCode, inviter: chal.fromName });
         openRoomModal(chal.roomCode);
       } else if (chal) {
-        st.challengeInfo = chal;
-        st.selectedStageIdx = chal.stageIdx;
-        trackEvent('share_enter', { seed: chal.seed, inviter: chal.fromName });
-        startStageOrChallenge('challenge', chal.seed);
+        trackEvent('share_enter', { landing: 'home', inviter: chal.fromName });
+        st.screen = 'home';
+        st.modal = null;
       }
     }
 
@@ -7346,6 +8396,7 @@ function createWeChatApp(options = {}) {
           } else if (serverNick) {
             st.nickname = serverNick;
           }
+          if (loginRes.user) applyUserLevelMeta(loginRes.user);
           if (loginRes.collection) st.collection = loginRes.collection;
           if (loginRes.honors) st.honors = loginRes.honors;
           st.activeRun = loginRes.activeRun || null;
@@ -7395,6 +8446,8 @@ function createWeChatApp(options = {}) {
   function destroy() {
     st.destroyed = true;
     stopRoomSyncTimer();
+    stopMatchmakingPoll();
+    stopShakeListener(true);
     destroyWxUserInfoButton();
     cleanupKeyboardListeners();
     clearAllTimers();
@@ -7419,6 +8472,9 @@ function createWeChatApp(options = {}) {
     openLeaderboardModal,
     openCollectionModal,
     openRoomModal,
+    startRandomMatchmaking,
+    cancelRandomMatchmaking,
+    handleAccelerometerSample,
     computeGameLayout,
     getDebugState: () => st,
     getBoardRect: () => boardRect,
